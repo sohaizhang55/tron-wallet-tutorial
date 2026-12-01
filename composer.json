@@ -1,0 +1,19 @@
+{
+    "name": "learn/tron-wallet-tutorial",
+    "description": "Tron 钱包入门：建钱包、HD 派生、签名登录（Nile 测试网）",
+    "type": "project",
+    "require": {
+        "php": ">=8.1",
+        "ext-gmp": "*",
+        "ext-bcmath": "*",
+        "ext-curl": "*",
+        "simplito/elliptic-php": "^1.0",
+        "kornrunner/keccak": "^1.1"
+    },
+    "autoload": {
+        "psr-4": { "App\\": "src/" }
+    },
+    "config": {
+        "platform-check": true
+    }
+}

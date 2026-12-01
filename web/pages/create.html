@@ -1,0 +1,34 @@
+<div class="card">
+  <h2>创建钱包 <span class="tag off">离线</span></h2>
+  <p class="desc">本地生成一对密钥和地址，不连链。生成后自动存到后端并选为当前钱包。</p>
+  <button onclick="createWallet()">生成新钱包</button>
+  <div class="out" id="out1"></div>
+</div>
+
+<div class="card">
+  <h2>一个私钥，三种写法</h2>
+  <p class="desc">私钥 → 公钥 → keccak256 取后 20 字节，这一段和以太坊完全一样。之后只是写法不同：</p>
+  <div class="out show"><span class="k">T 地址 </span>  Base58Check( 41 + 20 字节 + 4 字节校验和 )   给人看、钱包里显示的
+<span class="k">hex 地址</span>  41 + 20 字节                                节点 API 里常见
+<span class="k">EVM 地址</span>  0x + 20 字节                                同一个私钥在以太坊上的地址
+
+T 地址自带校验和：抄错一位，钱包能当场发现。</div>
+</div>
+
+<script>
+async function createWallet(){
+  show('out1','生成中…');
+  try{
+    const j = await post('create_wallet');
+    show('out1', `<span class="ok">✅ 已生成（离线）</span>
+<span class="k">T 地址  </span> ${esc(j.address)}${copyBtn(j.address)}
+<span class="k">hex 地址</span> ${esc(j.hex)}
+<span class="k">EVM 地址</span> ${esc(j.evm)}   <span class="k">← 和 hex 地址去掉 41 后是同 20 字节</span>
+<span class="k">私钥    </span> ${esc(j.privateKey)}${copyBtn(j.privateKey)}
+
+<span class="warn">私钥能直接导入 TronLink（导入钱包 → 私钥）。仅测试网，别放真钱。</span>
+下一步：去 <a href="${esc(j.faucet)}" target="_blank" rel="noopener">${esc(net.label)} 水龙头</a> 领测试 TRX 到这个地址。`, 'ok');
+    await selectWallet(j.address);
+  }catch(e){ show('out1','❌ '+esc(e.message),'err'); }
+}
+</script>

@@ -1,0 +1,110 @@
+// 所有页面共用：网络切换、API 调用、输出框、钱包选择条。
+// 每个功能页只写自己的函数（见 web/pages/*.html 底部的 <script>）。
+//
+// 页面里跟网络有关的文字不写死，用标记让这里填：
+//   <span data-net="label">   网络名，如 Nile
+//   <span data-net="chain">   链名，如 Tron Nile 测试网
+//   <span data-net="native">  原生币，如 TRX
+//   <a data-net-href="faucet|explorer">  链接到水龙头 / 区块浏览器
+// 页面想在切换网络时做额外的事，监听 document 上的 'netchange' 事件。
+
+const WALLET_KEY  = 'trontut.wallet';  // 跨页面记住「当前钱包」
+const NETWORK_KEY = 'trontut.network'; // 跨页面记住「当前网络」
+
+let NETS = [];   // 后端 /api/config 给的网络列表
+let net  = null; // 当前网络
+
+const $ = id => document.getElementById(id);
+function cur(){ return $('wallet') ? $('wallet').value : ''; }
+function show(id, html, cls=''){ const e=$(id); e.className='out show '+cls; e.innerHTML=html; }
+function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// 复制到剪贴板，按钮上短暂显示「已复制 ✓」
+async function copyText(text, btn){
+  if(!text) return;
+  let ok = false;
+  try{ await navigator.clipboard.writeText(text); ok = true; }
+  catch(e){
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    try{ ok = document.execCommand('copy'); }catch(e2){}
+    ta.remove();
+  }
+  if(btn){
+    const old = btn.dataset.label || (btn.dataset.label = btn.textContent);
+    btn.textContent = ok ? '已复制 ✓' : '复制失败';
+    clearTimeout(btn._t); btn._t = setTimeout(()=>{ btn.textContent = old; }, 1200);
+  }
+}
+// 输出框里的小复制按钮：<button data-copy="...">
+document.addEventListener('click', e=>{
+  const b = e.target.closest('button[data-copy]');
+  if(b) copyText(b.dataset.copy, b);
+});
+function copyBtn(text){ return `<button class="ghost mini" data-copy="${esc(text)}">复制</button>`; }
+
+function store(k, v){ try{ localStorage.setItem(k, v||''); }catch(e){} }
+function load(k){ try{ return localStorage.getItem(k)||''; }catch(e){ return ''; } }
+
+// 后端路由：/api/<action>?...  （由 server.py 转给 web/api.php），自动带上当前网络
+async function api(action, query='', opts={}){
+  const q = [query, net ? 'network='+encodeURIComponent(net.key) : ''].filter(Boolean).join('&');
+  const r = await fetch('/api/'+action+(q?'?'+q:''), opts);
+  const j = await r.json().catch(()=>({ok:false,error:'返回不是 JSON'}));
+  if(!j.ok) throw new Error(j.error||('HTTP '+r.status));
+  return j;
+}
+function post(action, data){
+  return api(action, '', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data||{})});
+}
+
+// ---------- 网络 ----------
+async function loadNetworks(){
+  const sel = $('network');
+  try{
+    const j = await api('config');
+    NETS = j.networks;
+    sel.innerHTML = NETS.map(n=>`<option value="${esc(n.key)}">${esc(n.label)}</option>`).join('');
+    const want = load(NETWORK_KEY);
+    setNetwork(NETS.some(n=>n.key===want) ? want : j.default);
+  }catch(e){ sel.innerHTML = `<option>网络加载失败：${esc(e.message)}</option>`; }
+}
+
+function setNetwork(key){
+  net = NETS.find(n=>n.key===key) || NETS[0];
+  $('network').value = net.key;
+  store(NETWORK_KEY, net.key);
+  const text = {label:net.label, chain:net.chain, native:net.native};
+  document.querySelectorAll('[data-net]').forEach(e=>{ e.textContent = text[e.dataset.net] ?? ''; });
+  document.querySelectorAll('[data-net-href]').forEach(e=>{ e.href = net[e.dataset.netHref] || '#'; });
+  document.querySelectorAll('.out.show').forEach(e=>{ e.className='out'; }); // 旧网络的结果清掉，免得看混
+  document.dispatchEvent(new CustomEvent('netchange', {detail: net}));
+}
+
+// ---------- 钱包（和网络无关：同一地址在主网、测试网都一样） ----------
+async function loadWallets(){
+  const sel = $('wallet'); if(!sel) return;
+  try{
+    const {wallets} = await api('wallets');
+    const prev = sel.value || load(WALLET_KEY);
+    sel.innerHTML='';
+    if(!wallets.length){ sel.innerHTML='<option value="">（还没有钱包，先去「创建钱包」或「HD 钱包」生成）</option>'; }
+    wallets.forEach(w=>{
+      sel.insertAdjacentHTML('beforeend', `<option value="${esc(w.address)}">${w.hd?'[HD] ':''}${esc(w.address)}</option>`);
+    });
+    if([...sel.options].some(o=>o.value===prev)) sel.value=prev;
+    store(WALLET_KEY, sel.value);
+    $('walletCount').textContent = wallets.length?`（共 ${wallets.length} 个）`:'';
+  }catch(e){ $('walletCount').textContent='加载失败：'+e.message; }
+}
+
+// 新建钱包后刷新列表并选中它
+async function selectWallet(addr){ store(WALLET_KEY, addr); await loadWallets(); }
+
+document.addEventListener('DOMContentLoaded', async ()=>{
+  $('network').addEventListener('change', e=>setNetwork(e.target.value));
+  $('wallet').addEventListener('change', e=>store(WALLET_KEY, e.target.value));
+  await loadNetworks();
+  loadWallets();
+});

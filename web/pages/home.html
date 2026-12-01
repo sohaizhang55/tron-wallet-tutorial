@@ -1,0 +1,41 @@
+<div class="card">
+  <h2>领测试币</h2>
+  <p class="desc">之后连链的功能（查余额、转账）需要先往钱包里领测试 TRX。Tron 的地址在第一次收到 TRX 之前是「未激活」的，链上查不到这个账户。</p>
+  <div id="faucets" class="faucets"></div>
+</div>
+
+<div class="card">
+  <h2>Tron 和以太坊（EVM）的对照</h2>
+  <p class="desc">钥匙这一层几乎一样，交易这一层差别很大。</p>
+  <div class="tbl-wrap"><table class="tbl">
+    <thead><tr><th></th><th>以太坊 / BSC</th><th>Tron</th></tr></thead>
+    <tbody>
+      <tr><td>曲线 / 哈希</td><td>secp256k1 + keccak256</td><td>一样</td></tr>
+      <tr><td>地址</td><td class="mono">0x + 20 字节</td><td class="mono">Base58Check(41 + 20 字节) → T…</td></tr>
+      <tr><td>HD 路径</td><td class="mono">m/44'/60'/0'/0/i</td><td class="mono">m/44'/195'/0'/0/i</td></tr>
+      <tr><td>签名前缀</td><td class="mono">\x19Ethereum Signed Message:\n</td><td class="mono">\x19TRON Signed Message:\n</td></tr>
+      <tr><td>原生币小数位</td><td>18（wei）</td><td>6（sun）</td></tr>
+      <tr><td>节点接口</td><td>JSON-RPC（eth_*）</td><td>TronGrid HTTP API（/wallet/*）</td></tr>
+      <tr><td>手续费</td><td>gas × gasPrice</td><td>带宽 + 能量</td></tr>
+    </tbody>
+  </table></div>
+</div>
+
+<h3 class="sec"><span class="off">●</span> 离线 · 不连链、不花钱</h3>
+<div class="grid">
+  <a class="feature" href="/create"><h2>创建钱包</h2><p>本地生成密钥对，看 T 地址、hex 地址、以太坊地址的关系。</p></a>
+  <a class="feature" href="/hd"><h2>HD 钱包</h2><p>一句助记词按 coin_type 195 派生多个 Tron 地址。</p></a>
+  <a class="feature" href="/sign"><h2>签名登录</h2><p>TIP-191 消息签名 + 验签。</p></a>
+</div>
+
+<script>
+// 水龙头列表来自 config.php（经 /api/config），加网络或换水龙头只改配置
+document.addEventListener('netchange', e=>{
+  $('faucets').innerHTML = NETS.map(n=>`
+    <div class="faucet${n.key===e.detail.key?' current':''}">
+      <div><b>${esc(n.label)}</b> <span class="hint">${esc(n.chain)} · 领 ${esc(n.native)}</span></div>
+      <a href="${esc(n.faucet)}" target="_blank" rel="noopener">${esc(n.faucet)}</a>
+      <div class="hint">区块浏览器：<a href="${esc(n.explorer)}" target="_blank" rel="noopener">${esc(n.explorer)}</a></div>
+    </div>`).join('');
+});
+</script>

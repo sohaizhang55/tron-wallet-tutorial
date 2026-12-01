@@ -1,0 +1,33 @@
+<div class="card">
+  <h2>HD 钱包 <span class="tag off">离线</span></h2>
+  <p class="desc">一句助记词按 m/44'/195'/0'/0/{index} 派生多个 Tron 地址。留空 = 生成新助记词；填入 = 恢复（会先检查校验位）。account 0 会存为钱包。</p>
+  <div class="row">
+    <input id="mnemonic" placeholder="留空生成新的；或粘贴 12 个单词恢复">
+    <button onclick="hdCreate()">生成 / 恢复</button>
+  </div>
+  <div class="out" id="out5"></div>
+</div>
+
+<script>
+async function hdCreate(){
+  show('out5','派生中…');
+  try{
+    const m = $('mnemonic').value.trim();
+    const j = await post('hd_create', m?{mnemonic:m}:{});
+    const list = j.accounts.map(a=>`  ${esc(a.path)}   ${esc(a.address)}`).join('\n');
+    show('out5', `<span class="ok">${j.recover?'用已有助记词派生':'✅ 生成新助记词'}</span>
+<span class="k">助记词</span> ${esc(j.mnemonic)}${copyBtn(j.mnemonic)}
+
+前 5 个 Tron 地址：
+${list}
+
+<span class="k">对照：同一句助记词走以太坊路径</span>
+  ${esc(j.eth.path)}    ${esc(j.eth.address)}
+<span class="k">coin_type 不同（195 vs 60）→ 派生出的是另一把私钥，所以这个 0x 地址和上面的 T 地址没有关系。</span>
+
+<span class="warn">account 0 已存为钱包：${esc(j.saved)}</span>
+助记词 = 所有链、所有地址的总钥匙，别放真钱、别提交 git。`, 'ok');
+    await selectWallet(j.saved);
+  }catch(e){ show('out5','❌ '+esc(e.message),'err'); }
+}
+</script>
