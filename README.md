@@ -27,6 +27,7 @@ php-cgi 读的 php.ini 可能和命令行 `php` 不是同一个，缺扩展时�
 | `/balance` | 余额 + 资源：TRX、USDT、激活状态、质押、带宽、能量、当前单价 | Nile |
 | `/send` | 转账：TRX 或 TRC-20，节点生成 → 本地核对 → 本地签名 → 广播，显示扣了多少带宽 / 能量 / TRX | Nile |
 | `/history` | 交易记录：TronGrid 索引的交易和 TRC-20 转账 | Nile |
+| `/stake` | 质押：Stake 2.0 质押换能量 / 带宽、解押、提取，显示当前「汇率」 | Nile |
 
 ## 一笔 TRX 转账的流程
 
@@ -62,6 +63,18 @@ TRC-20 就是 ERC-20 搬到 Tron：函数签名、选择器、ABI 编码完全�
 - 代币余额记在合约里，未激活的地址也能收、能持有 TRC-20，但没 TRX 付手续费就转不出去。
 
 示例代币：Nile 测试 USDT `TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf`（链上核对过 symbol=USDT、decimals=6），在 `config.php` 的 `demo_trc20`。
+
+## 质押（Stake 2.0）
+
+| 操作 | 接口 | 合约类型 | 说明 |
+|---|---|---|---|
+| 质押 | `/wallet/freezebalancev2` | 54 FreezeBalanceV2 | TRX 锁住，立刻拿到带宽或能量上限，同时得到等量 TRON Power（投票权） |
+| 解押 | `/wallet/unfreezebalancev2` | 55 UnfreezeBalanceV2 | 资源立刻减少，TRX 进入等待期（链参数 `getUnfreezeDelayDays`，Nile 为 1 天） |
+| 提取 | `/wallet/withdrawexpireunfreeze` | 56 WithdrawExpireUnfreeze | 等待期满后手动提回余额，不会自动回来 |
+
+- 分到多少资源按**全网份额**算，不是固定汇率：`你的质押 ÷ 全网质押 × 全网资源总量`（`getaccountresource` 的 `TotalEnergyWeight` / `TotalEnergyLimit` 等）。
+- 资源类型在 protobuf 里是枚举，`BANDWIDTH = 0` 是默认值，所以质押带宽的交易里干脆没有这个字段。
+- 质押得到的资源还能代理给别的地址用（`delegateresource`），这就是能量租赁的原理。
 
 ## 交易记录
 

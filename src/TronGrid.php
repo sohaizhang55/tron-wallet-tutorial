@@ -45,7 +45,9 @@ class TronGrid
         }
         // 节点出错时一般返回 {"Error": "..."}（注意是大写 E），HTTP 状态码却可能是 200
         if (isset($j['Error'])) {
-            throw new \RuntimeException("节点报错 {$path}: {$j['Error']}");
+            // 去掉 Java 异常类名前缀，如 "class org.tron.core.exception.ContractValidateException : "
+            $msg = trim(preg_replace('/^class [\w.$]+\s*:\s*/', '', $j['Error']));
+            throw new \RuntimeException("节点拒绝 {$path}: {$msg}");
         }
         if ($code >= 400) {
             throw new \RuntimeException("节点 HTTP {$code} {$path}: " . substr($raw, 0, 200));
@@ -137,6 +139,45 @@ class TronGrid
     public function getTransaction(string $txId): array
     {
         return $this->call('/wallet/gettransactionbyid', ['value' => $txId, 'visible' => true]);
+    }
+
+    // ---- 质押（Stake 2.0）：三种都返回未签名交易 ----
+
+    /** 质押 TRX 换资源。$resource = BANDWIDTH / ENERGY */
+    public function freezeV2(string $owner, string $sun, string $resource): array
+    {
+        return $this->unsigned('/wallet/freezebalancev2', [
+            'owner_address'  => $owner,
+            'frozen_balance' => (int) $sun,
+            'resource'       => $resource,
+            'visible'        => true,
+        ]);
+    }
+
+    /** 解押：资源立刻减少，TRX 进入等待期（链参数 getUnfreezeDelayDays） */
+    public function unfreezeV2(string $owner, string $sun, string $resource): array
+    {
+        return $this->unsigned('/wallet/unfreezebalancev2', [
+            'owner_address'    => $owner,
+            'unfreeze_balance' => (int) $sun,
+            'resource'         => $resource,
+            'visible'          => true,
+        ]);
+    }
+
+    /** 把等待期已满的解押 TRX 提回余额 */
+    public function withdrawExpireUnfreeze(string $owner): array
+    {
+        return $this->unsigned('/wallet/withdrawexpireunfreeze', ['owner_address' => $owner, 'visible' => true]);
+    }
+
+    private function unsigned(string $path, array $body): array
+    {
+        $tx = $this->call($path, $body);
+        if (!isset($tx['txID'], $tx['raw_data_hex'])) {
+            throw new \RuntimeException("节点没生成交易 {$path}: " . json_encode($tx, JSON_UNESCAPED_UNICODE));
+        }
+        return $tx;
     }
 
     // ---- 合约 ----

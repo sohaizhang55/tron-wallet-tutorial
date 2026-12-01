@@ -1,0 +1,123 @@
+<div class="card">
+  <h2>质押状态 <span class="tag net">连 <span data-net="label"></span></span></h2>
+  <p class="desc">Stake 2.0：质押 TRX 换带宽或能量。质押的 TRX 还是你的，只是锁住了；资源用完 24 小时内逐渐恢复，每天都能用。</p>
+  <button onclick="readStake()">查询</button>
+  <div class="out" id="outInfo"></div>
+</div>
+
+<div class="card">
+  <h2>质押 / 解押 / 提取</h2>
+  <p class="desc">三种操作都是普通交易：节点生成 → 后端核对 → 签名 → 广播。它们只用带宽，不调合约。</p>
+  <div class="row">
+    <input id="stakeAmount" placeholder="TRX 数量（质押最少 1）" value="100" style="max-width:200px;flex:0 1 200px">
+    <select id="stakeResource" style="min-width:160px">
+      <option value="ENERGY">换能量（ENERGY）</option>
+      <option value="BANDWIDTH">换带宽（BANDWIDTH）</option>
+    </select>
+  </div>
+  <div class="row">
+    <button onclick="doStake('freeze')">质押</button>
+    <button class="ghost" onclick="doStake('unfreeze')">解押</button>
+    <button class="ghost" onclick="doStake('withdraw')">提取到期的 TRX</button>
+  </div>
+  <div class="out" id="outStake"></div>
+</div>
+
+<div class="card">
+  <h2>规则</h2>
+  <div class="out show"><span class="k">质押</span>  TRX 从余额移到「质押」，立刻拿到资源上限，同时得到等量 TRON Power（可以给超级代表投票）
+<span class="k">解押</span>  资源立刻减少；TRX 进入等待期（链参数 getUnfreezeDelayDays），这段时间既不能用、也不产生资源
+<span class="k">提取</span>  等待期满后要再发一笔 withdraw，TRX 才回到余额（不会自动回来）
+
+<span class="warn">拿到多少资源不是固定汇率：</span>
+  你的能量上限 = 你质押换能量的 TRX ÷ 全网质押换能量的 TRX × 全网每天能量总量
+  别人质押得越多，你同样的 TRX 分到的越少。带宽同理。
+
+<span class="k">能量租赁的原理：</span>Stake 2.0 还能把自己质押得到的资源「代理」给别的地址用（delegateresource），
+  TRX 仍在自己名下。市面上的能量租赁平台就是大户质押后代理给你，收你一点费用，比直接烧 TRX 便宜。</div>
+</div>
+
+<script>
+function bar(used, limit){
+  if(!limit) return '';
+  const pct = Math.min(100, Math.round(used / limit * 100)), n = Math.round(pct / 5);
+  return ` [${'█'.repeat(n)}${'·'.repeat(20-n)}] ${pct}%`;
+}
+
+async function readStake(){
+  const addr = cur(); if(!addr) return show('outInfo','请先选一个钱包','err');
+  show('outInfo','查询中…');
+  try{
+    const j = await api('stake_info', 'address='+encodeURIComponent(addr));
+    if(!j.activated) return show('outInfo', `<span class="warn">⚠ 账户未激活</span>，先领一些 TRX 再来质押。`, 'warn');
+    const r = j.ratio, e = j.energy, b = j.bandwidth;
+    const pend = j.pending.length
+      ? j.pending.map(p=>`  ${esc(p.trx)} TRX（原 ${esc(p.resource)}）  到期 ${esc(p.expire)}  ${p.ready ? '<span class="ok">可提取</span>' : '<span class="k">等待中</span>'}`).join('\n')
+      : '  （无）';
+    show('outInfo', `<span class="k">地址</span>  ${esc(j.address)}
+<span class="k">可用余额</span>  ${esc(j.balanceTrx)} TRX
+
+<span class="k">已质押</span>
+  换能量  ${esc(j.staked.ENERGY)} TRX
+  换带宽  ${esc(j.staked.BANDWIDTH)} TRX
+  TRON Power（投票权）  已用 ${j.tronPower.used} / ${j.tronPower.limit}
+
+<span class="k">资源</span>
+  能量          ${e.used} / ${e.limit}${bar(e.used, e.limit)}
+  质押带宽      ${b.stakedUsed} / ${b.stakedLimit}${bar(b.stakedUsed, b.stakedLimit)}
+  免费带宽      ${b.freeUsed} / ${b.freeLimit}${bar(b.freeUsed, b.freeLimit)}
+
+<span class="k">解押中（等待期 ${j.delayDays} 天）</span>
+${pend}
+  可提取合计 ${esc(j.withdrawableTrx)} TRX
+
+<span class="k">现在的「汇率」（按全网份额算，会变）</span>
+  每质押 1 TRX ≈ ${r.energyPerTrx} 能量 / 天     想每天约 3 万能量（一笔 USDT 转账的量级）≈ 质押 ${r.trxFor30kEnergy} TRX
+  每质押 1 TRX ≈ ${r.netPerTrx} 带宽 / 天     想每天多 300 带宽（约一笔 TRX 转账）≈ 质押 ${r.trxFor300Net} TRX`, 'ok');
+  }catch(err){ show('outInfo','❌ '+esc(err.message),'err'); }
+}
+
+async function doStake(op){
+  const addr = cur(); if(!addr) return show('outStake','请先选一个钱包','err');
+  const body = {address: addr, op};
+  if(op !== 'withdraw'){ body.amount = $('stakeAmount').value.trim(); body.resource = $('stakeResource').value; }
+  show('outStake','生成交易、核对、签名、广播中…');
+  try{
+    const j = await post('stake', body);
+    const d = j.decoded;
+    const what = op === 'withdraw' ? '' : `，${esc(d.amount)} sun → ${esc(d.resource)}`;
+    const head = `<span class="ok">✅ 已广播</span>  ${esc(j.label)}
+
+<span class="k">1. 节点生成</span>  raw_data_hex（${j.rawBytes} 字节）
+   ${esc(j.rawDataHex)}
+<span class="k">2. 本地核对</span>  sha256(raw_data_hex) = txID ✓   合约类型 ${d.type}，${esc(d.owner)}${what} ✓
+<span class="k">3. 本地签名</span>  ${esc(j.signature)}
+<span class="k">4. 广播</span>      txID ${esc(j.txid)}${copyBtn(j.txid)}  <a href="${esc(j.url)}" target="_blank" rel="noopener">在浏览器查看</a>
+`;
+    show('outStake', head + '\n等待上链…', 'ok');
+    pollStake(j.txid, head);
+  }catch(e){ show('outStake','❌ '+esc(e.message),'err'); }
+}
+
+async function pollStake(txid, head, n=0){
+  try{
+    const r = await api('tx_info', 'txid='+txid);
+    if(r.pending){
+      if(n >= 10) return show('outStake', head + '\n<span class="warn">30 秒还没查到回执，去浏览器看看。</span>', 'warn');
+      return setTimeout(()=>pollStake(txid, head, n+1), 3000);
+    }
+    const ok = r.result === 'SUCCESS';
+    show('outStake', head + `
+<span class="${ok?'ok':'err'}">${ok?'✅ 已上链':'❌ 执行失败'}</span>  区块 #${r.block}  结果 ${esc(r.result)}
+<span class="k">带宽</span>  资源抵扣 ${r.netUsage} 点，烧 ${esc(r.netFeeTrx)} TRX
+<span class="k">总共烧掉</span> ${esc(r.feeTrx)} TRX
+
+点上面的「查询」看看质押和资源上限的变化。`, ok?'ok':'err');
+    if(ok) readStake();
+  }catch(e){ show('outStake', head + '\n❌ 查回执失败：'+esc(e.message), 'err'); }
+}
+
+document.addEventListener('DOMContentLoaded', ()=>{
+  $('wallet').addEventListener('change', ()=>{ $('outInfo').className='out'; $('outStake').className='out'; });
+});
+</script>

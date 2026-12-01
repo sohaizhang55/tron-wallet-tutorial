@@ -6,7 +6,7 @@
 
 路由：
     /                 总览
-    /create /hd /sign /balance /send /history   每个功能一页
+    /create /hd /sign /balance /send /history /stake   每个功能一页
     /static/<file>    共享的 css / js
     /api/<action>     转给 web/api.php（通过 php-cgi 执行），链上逻辑全部在 PHP
 
@@ -46,6 +46,7 @@ ROUTES = {
     "/balance":   ("balance.html",   "余额 + 资源",      "net"),
     "/send":      ("send.html",      "转账",             "net"),
     "/history":   ("history.html",   "交易记录",         "net"),
+    "/stake":     ("stake.html",     "质押",             "net"),
 }
 
 API_ACTION = re.compile(r"^/api/([a-z_]+)$")

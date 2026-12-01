@@ -115,6 +115,19 @@ function grid(array $net): TronGrid
     return new TronGrid($net['api_url'], $net['api_key'] ?? '');
 }
 
+/**
+ * 核对 → 签名 → 广播（质押这类「节点生成、内容简单」的交易共用）。
+ * @return array [核对后解出来的内容, 签名]
+ */
+function checkSignBroadcast(TronGrid $g, array $tx, array $expect, string $privateKey): array
+{
+    $decoded = Transaction::verify($tx, $expect);
+    $sig     = Transaction::sign($tx['txID'], $privateKey);
+    $tx['signature'] = [$sig];
+    $g->broadcast($tx);
+    return [$decoded, $sig];
+}
+
 /** sun → TRX（6 位小数） */
 function trx($sun): string
 {
@@ -448,6 +461,121 @@ try {
                 'energyFeeTrx'=> trx($r['energy_fee'] ?? 0),        // 其余部分烧的 TRX
                 'feeTrx'      => trx($info['fee'] ?? 0),            // 这笔一共烧掉的 TRX（含创建账户费）
                 'receipt'     => $r,
+            ]);
+        }
+
+        // ---- 质押状态（Stake 2.0） ----
+        case 'stake_info': {
+            $net  = network($config);
+            $addr = cleanAddress($_GET['address'] ?? null);
+            $g    = grid($net);
+
+            $account = $g->getAccount($addr);
+            $res     = $g->getAccountResource($addr);
+            $params  = $g->getChainParameters();
+            $staked  = stakedByType($account);
+            $nowMs   = (int) (microtime(true) * 1000);
+
+            // 解押中的：每一笔都有自己的到期时间，到期后要手动 withdraw 才回到余额
+            $pending = [];
+            $withdrawable = '0';
+            foreach ($account['unfrozenV2'] ?? [] as $u) {
+                $amt   = (string) ($u['unfreeze_amount'] ?? 0);
+                $exp   = (int) ($u['unfreeze_expire_time'] ?? 0);
+                $ready = $exp <= $nowMs;
+                if ($ready) {
+                    $withdrawable = bcadd($withdrawable, $amt);
+                }
+                $pending[] = [
+                    'resource' => $u['type'] ?? 'BANDWIDTH',
+                    'trx'      => trx($amt),
+                    'expire'   => date('Y-m-d H:i:s', intdiv($exp, 1000)),
+                    'ready'    => $ready,
+                ];
+            }
+
+            // 能拿到多少资源 = 你的质押 / 全网质押 × 全网资源总量（按份额分，不是固定汇率）
+            // TotalEnergyWeight / TotalNetWeight 的单位是 TRX（整数）
+            $energyPerTrx = ($res['TotalEnergyWeight'] ?? 0) ? ($res['TotalEnergyLimit'] ?? 0) / $res['TotalEnergyWeight'] : 0;
+            $netPerTrx    = ($res['TotalNetWeight'] ?? 0) ? ($res['TotalNetLimit'] ?? 0) / $res['TotalNetWeight'] : 0;
+
+            ok([
+                'network'     => $net['label'],
+                'address'     => $addr,
+                'activated'   => !empty($account),
+                'balanceTrx'  => trx($account['balance'] ?? 0),
+                'staked'      => ['BANDWIDTH' => trx($staked['BANDWIDTH']), 'ENERGY' => trx($staked['ENERGY'])],
+                'pending'     => $pending,
+                'withdrawableTrx' => trx($withdrawable),
+                'delayDays'   => (int) ($params['getUnfreezeDelayDays'] ?? 0),
+                'energy'      => ['used' => $res['EnergyUsed'] ?? 0, 'limit' => $res['EnergyLimit'] ?? 0],
+                'bandwidth'   => [
+                    'stakedUsed' => $res['NetUsed'] ?? 0, 'stakedLimit' => $res['NetLimit'] ?? 0,
+                    'freeUsed'   => $res['freeNetUsed'] ?? 0, 'freeLimit' => $res['freeNetLimit'] ?? 0,
+                ],
+                'tronPower'   => ['used' => $res['tronPowerUsed'] ?? 0, 'limit' => $res['tronPowerLimit'] ?? 0],
+                'ratio'       => [
+                    'energyPerTrx' => round($energyPerTrx, 2),
+                    'netPerTrx'    => round($netPerTrx, 4),
+                    // 举例：每天想免费转一笔 USDT（约 3 万能量）/ 一笔 TRX（约 270 带宽），大约要质押多少 TRX
+                    'trxFor30kEnergy' => $energyPerTrx ? (int) ceil(30000 / $energyPerTrx) : null,
+                    'trxFor300Net'    => $netPerTrx ? (int) ceil(300 / $netPerTrx) : null,
+                ],
+            ]);
+        }
+
+        // ---- 质押 / 解押 / 提取：节点生成 → 本地核对 → 签名 → 广播 ----
+        case 'stake': {
+            $net = network($config);
+            $in  = body();
+            $w   = loadWallet($config, $in['address'] ?? null);
+            $op  = (string) ($in['op'] ?? '');
+            $g   = grid($net);
+
+            if ($op === 'withdraw') {
+                $tx = $g->withdrawExpireUnfreeze($w['address']);
+                [$decoded, $sig] = checkSignBroadcast($g, $tx, [
+                    'type'  => Transaction::WITHDRAW_UNFREEZE,
+                    'owner' => $w['address'],
+                ], $w['privateKey']);
+                $label = '提取到期的解押 TRX';
+            } elseif ($op === 'freeze' || $op === 'unfreeze') {
+                $resource = (string) ($in['resource'] ?? '');
+                if (!in_array($resource, ['BANDWIDTH', 'ENERGY'], true)) {
+                    fail("资源类型只能是 BANDWIDTH 或 ENERGY: {$resource}");
+                }
+                $amount = trim((string) ($in['amount'] ?? ''));
+                if (!preg_match('/^\d+(\.\d{1,6})?$/', $amount) || bccomp($amount, '0', 6) <= 0) {
+                    fail("金额格式不对（大于 0，最多 6 位小数）: {$amount}");
+                }
+                if ($op === 'freeze' && bccomp($amount, '1', 6) < 0) {
+                    fail('一次最少质押 1 TRX');
+                }
+                $sun = Num::toUnits($amount, 6);
+                $tx  = $op === 'freeze'
+                    ? $g->freezeV2($w['address'], $sun, $resource)
+                    : $g->unfreezeV2($w['address'], $sun, $resource);
+                [$decoded, $sig] = checkSignBroadcast($g, $tx, [
+                    'type'     => $op === 'freeze' ? Transaction::FREEZE_V2 : Transaction::UNFREEZE_V2,
+                    'owner'    => $w['address'],
+                    'amount'   => $sun,
+                    'resource' => $resource,
+                ], $w['privateKey']);
+                $label = ($op === 'freeze' ? '质押 ' : '解押 ') . "{$amount} TRX → {$resource}";
+            } else {
+                fail("op 只能是 freeze / unfreeze / withdraw: {$op}");
+            }
+
+            ok([
+                'network'    => $net['label'],
+                'op'         => $op,
+                'label'      => $label,
+                'txid'       => $tx['txID'],
+                'url'        => $net['explorer'] . '/#/transaction/' . $tx['txID'],
+                'rawDataHex' => $tx['raw_data_hex'],
+                'rawBytes'   => strlen($tx['raw_data_hex']) / 2,
+                'decoded'    => $decoded,
+                'signature'  => $sig,
             ]);
         }
 

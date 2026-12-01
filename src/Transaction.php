@@ -23,6 +23,12 @@ class Transaction
     /** 合约类型编号（Transaction.Contract.ContractType） */
     public const TRANSFER = 1;          // TransferContract：转 TRX
     public const TRIGGER_SMART = 31;    // TriggerSmartContract：调合约（TRC-20 转账用）
+    public const FREEZE_V2 = 54;        // FreezeBalanceV2Contract：质押换资源（Stake 2.0）
+    public const UNFREEZE_V2 = 55;      // UnfreezeBalanceV2Contract：解押（进入等待期）
+    public const WITHDRAW_UNFREEZE = 56; // WithdrawExpireUnfreezeContract：提取到期的解押 TRX
+
+    /** 资源类型（ResourceCode 枚举）。0 是 protobuf 默认值，交易里会直接省略这个字段 */
+    public const RESOURCES = [0 => 'BANDWIDTH', 1 => 'ENERGY', 2 => 'TRON_POWER'];
 
     /** txID 应该等于 sha256(raw_data_hex) */
     public static function txId(string $rawDataHex): string
@@ -69,6 +75,14 @@ class Transaction
             $out['contract']  = self::addr($value[2][0] ?? '');
             $out['callValue'] = $value[3][0] ?? '0';
             $out['data']      = bin2hex($value[4][0] ?? '');
+        } elseif ($type === self::FREEZE_V2 || $type === self::UNFREEZE_V2) {
+            // FreezeBalanceV2 / UnfreezeBalanceV2: 1 owner_address  2 数量（sun）  3 resource
+            $out['owner']    = self::addr($value[1][0] ?? '');
+            $out['amount']   = $value[2][0] ?? '0';
+            $out['resource'] = self::RESOURCES[(int) ($value[3][0] ?? 0)] ?? '?';
+        } elseif ($type === self::WITHDRAW_UNFREEZE) {
+            // WithdrawExpireUnfreeze: 1 owner_address
+            $out['owner'] = self::addr($value[1][0] ?? '');
         }
         return $out;
     }
