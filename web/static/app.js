@@ -85,13 +85,17 @@ function setNetwork(key){
 // ---------- 钱包（和网络无关：同一地址在主网、测试网都一样） ----------
 async function loadWallets(){
   const sel = $('wallet'); if(!sel) return;
+  const toPick = $('toPick'); // 只有转账页有：从自己的其它钱包里选收款人
   try{
     const {wallets} = await api('wallets');
     const prev = sel.value || load(WALLET_KEY);
     sel.innerHTML='';
+    if(toPick) toPick.innerHTML='<option value="">↙ 选我的另一个钱包</option>';
     if(!wallets.length){ sel.innerHTML='<option value="">（还没有钱包，先去「创建钱包」或「HD 钱包」生成）</option>'; }
     wallets.forEach(w=>{
-      sel.insertAdjacentHTML('beforeend', `<option value="${esc(w.address)}">${w.hd?'[HD] ':''}${esc(w.address)}</option>`);
+      const opt = `<option value="${esc(w.address)}">${w.hd?'[HD] ':''}${esc(w.address)}</option>`;
+      sel.insertAdjacentHTML('beforeend', opt);
+      if(toPick) toPick.insertAdjacentHTML('beforeend', opt);
     });
     if([...sel.options].some(o=>o.value===prev)) sel.value=prev;
     store(WALLET_KEY, sel.value);

@@ -1,6 +1,6 @@
 <div class="card">
   <h2>领测试币</h2>
-  <p class="desc">之后连链的功能（查余额、转账）需要先往钱包里领测试 TRX。Tron 的地址在第一次收到 TRX 之前是「未激活」的，链上查不到这个账户。</p>
+  <p class="desc">连链的功能需要先往钱包里领测试 TRX。Tron 的地址在第一次收到 TRX 之前是「未激活」的，链上查不到这个账户。</p>
   <div id="faucets" class="faucets"></div>
 </div>
 
@@ -26,6 +26,12 @@
   <a class="feature" href="/create"><h2>创建钱包</h2><p>本地生成密钥对，看 T 地址、hex 地址、以太坊地址的关系。</p></a>
   <a class="feature" href="/hd"><h2>HD 钱包</h2><p>一句助记词按 coin_type 195 派生多个 Tron 地址。</p></a>
   <a class="feature" href="/sign"><h2>签名登录</h2><p>TIP-191 消息签名 + 验签。</p></a>
+</div>
+
+<h3 class="sec"><span class="net">●</span> 连 <span data-net="label"></span> · 先领测试币（见上方）</h3>
+<div class="grid">
+  <a class="feature" href="/balance"><h2>余额 + 资源</h2><p>TRX 余额、激活状态、带宽、能量和当前单价。</p></a>
+  <a class="feature" href="/send"><h2>转 TRX</h2><p>节点生成 → 本地核对 → 本地签名 → 广播，看带宽怎么扣。</p></a>
 </div>
 
 <script>

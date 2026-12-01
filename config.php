@@ -11,6 +11,7 @@ return [
             'chain'         => 'Tron Nile 测试网',
             // TronGrid 的 HTTP API（/wallet/...、/v1/...），Nile 不需要 API key
             'api_url'       => 'https://nile.trongrid.io',
+            'api_key'       => '',   // 主网 TronGrid 要申请 key；Nile 留空即可
             'native_symbol' => 'TRX',
             'explorer'      => 'https://nile.tronscan.org',
             'faucet'        => 'https://nileex.io/join/getJoinPage',

@@ -1,0 +1,75 @@
+<div class="card">
+  <h2>转 TRX <span class="tag net">连 <span data-net="label"></span></span></h2>
+  <p class="desc">从当前钱包转 TRX。节点生成交易 → 后端本地核对 → 本地签名 → 广播，私钥不离开后端。</p>
+  <div class="row">
+    <input id="toAddr" placeholder="收款地址 T…">
+    <select id="toPick" onchange="if(this.value) $('toAddr').value=this.value" style="min-width:200px"></select>
+  </div>
+  <div class="row">
+    <input id="amount" placeholder="金额（TRX，最多 6 位小数）" value="1" style="max-width:240px;flex:0 1 240px">
+    <button id="sendBtn" onclick="sendTrx()">签名并广播</button>
+  </div>
+  <div class="hint">收款地址如果还没激活，这笔会顺便在链上建账户，额外烧约 1 TRX。</div>
+  <div class="out" id="outSend"></div>
+</div>
+
+<div class="card">
+  <h2>和以太坊转账的区别</h2>
+  <div class="out show"><span class="k">以太坊</span>  本地拼交易（nonce、gas、chainId…）→ RLP 编码 → keccak256 → 签名 → eth_sendRawTransaction
+<span class="k">Tron  </span>  节点生成交易 → <span class="warn">本地核对</span> → 签 txID（= sha256(raw_data_hex)）→ /wallet/broadcasttransaction
+
+Tron 交易没有 nonce 和 chainId，靠 ref_block（最近某个块的哈希片段）+ expiration（过期时间）防重放：
+交易只在引用的那个块所在的链上、且在过期前有效。
+
+<span class="warn">为什么要本地核对？</span>节点返回的 raw_data（JSON）只是给人看的，真正被签名、上链的是 raw_data_hex。
+如果只看 JSON 就签，恶意节点可以在 hex 里换掉收款人。所以后端会自己解开 hex 比对收款人和金额。</div>
+</div>
+
+<script>
+async function sendTrx(){
+  const from = cur(); if(!from) return show('outSend','请先选一个钱包','err');
+  const to = $('toAddr').value.trim(), amount = $('amount').value.trim();
+  if(!to || !amount) return show('outSend','收款地址和金额都要填','err');
+  const btn = $('sendBtn'); btn.disabled = true;
+  show('outSend','生成交易、核对、签名、广播中…');
+  try{
+    const j = await post('send', {address:from, to, amount});
+    const d = j.decoded;
+    const head = `<span class="ok">✅ 已广播</span>  ${esc(j.label)}
+<span class="k">从</span> ${esc(j.from)}
+<span class="k">到</span> ${esc(j.to)}${j.toActivated ? '' : '   <span class="warn">（未激活 → 这笔会建账户）</span>'}
+
+<span class="k">1. 节点生成</span>  raw_data_hex（${j.rawBytes} 字节 protobuf）
+   ${esc(j.rawDataHex)}
+<span class="k">2. 本地核对</span>  sha256(raw_data_hex) = txID ✓
+   解出来：类型 TransferContract，${esc(d.owner)} → ${esc(d.to)}，${esc(d.amount)} sun ✓
+   ref_block ${esc(d.refBlockBytes)} / ${esc(d.refBlockHash)}，过期时间 ${new Date(Number(d.expiration)).toLocaleString()}
+<span class="k">3. 本地签名</span>  ${esc(j.signature)}
+<span class="k">4. 广播</span>      txID ${esc(j.txid)}${copyBtn(j.txid)}
+             <a href="${esc(j.url)}" target="_blank" rel="noopener">在浏览器查看</a>
+`;
+    show('outSend', head + '\n等待上链（约 3 秒一个块）…', 'ok');
+    pollTx(j.txid, head);
+  }catch(e){ show('outSend','❌ '+esc(e.message),'err'); }
+  finally{ btn.disabled = false; }
+}
+
+// 每 3 秒查一次回执，最多 10 次
+async function pollTx(txid, head, n=0){
+  try{
+    const r = await api('tx_info', 'txid='+txid);
+    if(r.pending){
+      if(n >= 10) return show('outSend', head + '\n<span class="warn">30 秒还没查到回执，去浏览器看看。</span>', 'warn');
+      return setTimeout(()=>pollTx(txid, head, n+1), 3000);
+    }
+    const ok = r.result === 'SUCCESS';
+    show('outSend', head + `
+<span class="${ok?'ok':'err'}">${ok?'✅ 已上链':'❌ 执行失败'}</span>  区块 #${r.block}（${esc(r.time)}）  结果 ${esc(r.result)}
+<span class="k">带宽</span>  资源抵扣 ${r.netUsage} 点，烧 ${esc(r.netFeeTrx)} TRX${r.netUsage ? '   <span class="k">← 用的是免费/质押带宽，不花钱</span>' : ''}
+<span class="k">能量</span>  ${r.energyUsage} 点，烧 ${esc(r.energyFeeTrx)} TRX   <span class="k">← 转 TRX 不调合约，不用能量</span>
+<span class="k">总共烧掉</span> ${esc(r.feeTrx)} TRX${Number(r.feeTrx) >= 1 ? '   <span class="warn">← 含创建账户费</span>' : ''}
+
+去 <a href="/balance">余额 + 资源</a> 看看免费带宽少了多少。`, ok?'ok':'err');
+  }catch(e){ show('outSend', head + '\n❌ 查回执失败：'+esc(e.message), 'err'); }
+}
+</script>

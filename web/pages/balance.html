@@ -1,0 +1,70 @@
+<div class="card">
+  <h2>余额 + 资源 <span class="tag net">连 <span data-net="label"></span></span></h2>
+  <p class="desc">查当前钱包的 TRX 余额、质押、带宽和能量。用的是 TronGrid 的 /wallet/getaccount 和 /wallet/getaccountresource。</p>
+  <button onclick="readBalance()">查询</button>
+  <div class="out" id="outBal"></div>
+</div>
+
+<div class="card">
+  <h2>扣费顺序</h2>
+  <p class="desc">每笔交易先用资源抵扣，资源不够的部分才按单价烧 TRX。</p>
+  <div class="out show">带宽：质押得到的带宽 → 每天免费带宽 → 不够就烧 TRX
+能量：质押得到的能量 → 不够就烧 TRX（<span class="warn">能量没有免费额度</span>）
+
+普通 TRX 转账只用带宽；转 TRC-20（USDT 等）、调合约还要用能量。
+用掉的资源会在 24 小时内逐渐恢复。</div>
+</div>
+
+<script>
+function bar(used, limit){
+  if(!limit) return '';
+  const pct = Math.min(100, Math.round(used / limit * 100));
+  const n = Math.round(pct / 5);
+  return ` [${'█'.repeat(n)}${'·'.repeat(20-n)}] ${pct}%`;
+}
+
+async function readBalance(){
+  const addr = cur(); if(!addr) return show('outBal','请先选一个钱包','err');
+  show('outBal','查询中…');
+  try{
+    const j = await api('balance', 'address='+encodeURIComponent(addr));
+    const head = `<span class="k">网络</span>   ${esc(j.network)}   区块 #${j.block.number}（${esc(j.block.time)}）
+<span class="k">地址</span>   ${esc(j.address)}   <a href="${esc(j.url)}" target="_blank" rel="noopener">在浏览器查看</a>\n`;
+
+    if(!j.activated){
+      return show('outBal', head + `
+<span class="warn">⚠ 未激活：链上还没有这个账户</span>
+Tron 的地址要第一次收到 TRX 才会在链上建账户。在这之前查不到余额，也没有每天的免费带宽。
+激活时发送方会额外烧约 ${esc(j.prices.createAccountTrx)} TRX 的创建账户费（以太坊没有这一项）。
+
+下一步：去 <a href="${esc(net.faucet)}" target="_blank" rel="noopener">${esc(net.label)} 水龙头</a> 领测试 TRX，再回来查询。`, 'warn');
+    }
+
+    const b = j.bandwidth, e = j.energy, p = j.prices;
+    show('outBal', head + `<span class="k">激活于</span> ${esc(j.created || '—')}
+
+<span class="ok">TRX 余额</span>  ${esc(j.trx.trx)} TRX   <span class="k">（${esc(j.trx.sun)} sun，1 TRX = 1,000,000 sun）</span>
+
+<span class="k">质押</span>
+  换带宽  ${esc(j.staked.bandwidth)} TRX
+  换能量  ${esc(j.staked.energy)} TRX
+  解押等待中 ${esc(j.staked.unfreezing)} TRX
+
+<span class="k">带宽</span>
+  免费  ${b.freeUsed} / ${b.freeLimit}${bar(b.freeUsed, b.freeLimit)}
+  质押  ${b.stakedUsed} / ${b.stakedLimit}${bar(b.stakedUsed, b.stakedLimit)}
+<span class="k">能量</span>
+  质押  ${e.used} / ${e.limit}${bar(e.used, e.limit)}${e.limit ? '' : '   <span class="k">← 没质押就是 0，调合约要烧 TRX</span>'}
+
+<span class="k">当前单价（链参数，超级代表投票决定）</span>
+  带宽 ${p.bandwidthSun} sun / 点     例：缺 300 点带宽 → 烧 ${esc(p.example300Net)} TRX
+  能量 ${p.energySun} sun / 点      例：缺 65,000 点能量 → 烧 ${esc(p.example65kEnergy)} TRX
+  每天免费带宽 ${p.freeNetPerDay} 点`, 'ok');
+  }catch(err){ show('outBal','❌ '+esc(err.message),'err'); }
+}
+
+// 切网络 / 换钱包时，旧结果自动清掉，免得看混
+document.addEventListener('DOMContentLoaded', ()=>{
+  $('wallet').addEventListener('change', ()=>{ $('outBal').className='out'; });
+});
+</script>

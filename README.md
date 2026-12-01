@@ -24,6 +24,36 @@ php-cgi 读的 php.ini 可能和命令行 `php` 不是同一个，缺扩展时�
 | `/create` | 创建钱包：T 地址、hex 地址、对应的 EVM 地址 | 离线 |
 | `/hd` | HD 钱包：`m/44'/195'/0'/0/i` 派生，附以太坊路径对照 | 离线 |
 | `/sign` | 签名登录：TIP-191 签名 + 反推地址验签 | 离线 |
+| `/balance` | 余额 + 资源：TRX、激活状态、质押、带宽、能量、当前单价 | Nile |
+| `/send` | 转 TRX：节点生成 → 本地核对 → 本地签名 → 广播，显示扣了多少带宽 / TRX | Nile |
+
+## 一笔 TRX 转账的流程
+
+```
+1. POST /wallet/createtransaction     节点生成未签名交易：raw_data(JSON) + raw_data_hex(protobuf) + txID
+2. 本地核对                            sha256(raw_data_hex) == txID，并解开 protobuf 比对收款人、金额
+3. 本地签名                            secp256k1 签 txID → r + s + v（65 字节）
+4. POST /wallet/broadcasttransaction  广播
+5. POST /wallet/gettransactioninfobyid 回执：区块、消耗的带宽 / 能量、烧掉的 TRX
+```
+
+- 真正被签名、上链的是 `raw_data_hex`，`raw_data` 只是给人看的；只看 JSON 就签，恶意节点可以在 hex 里换掉收款人。
+  所以 `src/Transaction.php` 会用 `src/Protobuf.php` 自己解开 hex 核对，对不上就拒绝签名。
+- Tron 交易没有 nonce 和 chainId，靠 `ref_block`（引用最近的块）+ `expiration`（过期时间）防重放。
+
+## 带宽和能量
+
+每笔交易先用资源抵扣，不够的部分才按单价烧 TRX：
+
+```
+带宽：质押得到的带宽 → 每天免费带宽（激活账户 600 点）→ 烧 TRX
+能量：质押得到的能量 → 烧 TRX（没有免费额度）
+```
+
+- 普通 TRX 转账只用带宽，免费额度通常够用。
+- TRC-20 转账（USDT 等）、调用合约还要用能量。
+- 单价是链参数（`/wallet/getchainparameters` 的 `getTransactionFee`、`getEnergyFee`），由超级代表投票决定。
+- 地址第一次收到 TRX 时才在链上「激活」，发送方额外付创建账户费；以太坊没有这一项。
 
 ## Tron 和以太坊（EVM）的关系
 
@@ -70,6 +100,9 @@ src/
   Hd.php           BIP39 助记词 + BIP32/44 派生
   Signature.php    TIP-191 消息签名、验签
   Num.php          大数与单位换算（sun ↔ TRX）
+  TronGrid.php     TronGrid HTTP API 客户端（/wallet/*）
+  Protobuf.php     最小 protobuf 读取器（解交易用）
+  Transaction.php  交易核对、签名
 web/
   api.php          JSON 接口（server.py 经 php-cgi 转过来）
   layout.html      页面外壳

@@ -20,6 +20,9 @@ use App\Address;
 use App\Wallet;
 use App\Signature;
 use App\Hd;
+use App\Num;
+use App\TronGrid;
+use App\Transaction;
 
 $config = require __DIR__ . '/../config.php';
 
@@ -104,6 +107,31 @@ function network(array $config): array
         fail("未知网络: {$key}（可选: " . implode(', ', array_keys($config['networks'])) . "）");
     }
     return ['key' => $key] + $config['networks'][$key];
+}
+
+function grid(array $net): TronGrid
+{
+    return new TronGrid($net['api_url'], $net['api_key'] ?? '');
+}
+
+/** sun → TRX（6 位小数） */
+function trx($sun): string
+{
+    return Num::fromUnits((string) $sun, 6);
+}
+
+/**
+ * frozenV2 按资源类型汇总质押数量（sun）。
+ * 节点会省略默认值：没写 type 的是 BANDWIDTH，没写 amount 的是 0。
+ */
+function stakedByType(array $account): array
+{
+    $out = ['BANDWIDTH' => '0', 'ENERGY' => '0', 'TRON_POWER' => '0'];
+    foreach ($account['frozenV2'] ?? [] as $f) {
+        $type = $f['type'] ?? 'BANDWIDTH';
+        $out[$type] = bcadd($out[$type] ?? '0', (string) ($f['amount'] ?? 0));
+    }
+    return $out;
 }
 
 $action = $_GET['action'] ?? '';
@@ -197,6 +225,140 @@ try {
                 'accounts' => $accounts,
                 'saved'    => $w0->address,
                 'eth'      => ['path' => Hd::path(Hd::COIN_ETH, 0), 'address' => $eth0->evmAddress()],
+            ]);
+        }
+
+        // ---- 余额 + 资源 ----
+        case 'balance': {
+            $net  = network($config);
+            $addr = cleanAddress($_GET['address'] ?? null);
+            $g    = grid($net);
+
+            $account = $g->getAccount($addr);       // 未激活 = []
+            $res     = $g->getAccountResource($addr);
+            $params  = $g->getChainParameters();
+            $head    = $g->getNowBlock()['block_header']['raw_data'];
+
+            $staked    = stakedByType($account);
+            $unfreezing = '0'; // 已申请解押、还在等待期的
+            foreach ($account['unfrozenV2'] ?? [] as $u) {
+                $unfreezing = bcadd($unfreezing, (string) ($u['unfreeze_amount'] ?? 0));
+            }
+
+            $netFee    = (int) ($params['getTransactionFee'] ?? 0); // 每点带宽 sun
+            $energyFee = (int) ($params['getEnergyFee'] ?? 0);      // 每点能量 sun
+
+            ok([
+                'network'   => $net['label'],
+                'block'     => ['number' => $head['number'], 'time' => date('c', intdiv($head['timestamp'], 1000))],
+                'address'   => $addr,
+                'url'       => $net['explorer'] . '/#/address/' . $addr,
+                'activated' => !empty($account),
+                'created'   => isset($account['create_time']) ? date('c', intdiv($account['create_time'], 1000)) : null,
+                'trx'       => ['sun' => (string) ($account['balance'] ?? 0), 'trx' => trx($account['balance'] ?? 0)],
+                'staked'    => [
+                    'bandwidth'  => trx($staked['BANDWIDTH']),
+                    'energy'     => trx($staked['ENERGY']),
+                    'unfreezing' => trx($unfreezing),
+                ],
+                // 节点会省略为 0 的字段，这里补齐
+                'bandwidth' => [
+                    'freeUsed'   => $res['freeNetUsed'] ?? 0,
+                    'freeLimit'  => $res['freeNetLimit'] ?? 0,
+                    'stakedUsed' => $res['NetUsed'] ?? 0,
+                    'stakedLimit'=> $res['NetLimit'] ?? 0,
+                ],
+                'energy'    => [
+                    'used'  => $res['EnergyUsed'] ?? 0,
+                    'limit' => $res['EnergyLimit'] ?? 0,
+                ],
+                'prices'    => [
+                    'bandwidthSun'     => $netFee,
+                    'energySun'        => $energyFee,
+                    'freeNetPerDay'    => (int) ($params['getFreeNetLimit'] ?? 0),
+                    'createAccountTrx' => trx($params['getCreateNewAccountFeeInSystemContract'] ?? 0),
+                    // 举例：资源不够时，按单价折算要烧多少 TRX
+                    'example300Net'    => trx(300 * $netFee),
+                    'example65kEnergy' => trx(65000 * $energyFee),
+                ],
+            ]);
+        }
+
+        // ---- 转 TRX：节点生成 → 本地核对 → 本地签名 → 广播 ----
+        case 'send': {
+            $net    = network($config);
+            $in     = body();
+            $w      = loadWallet($config, $in['address'] ?? null); // 发送方（私钥只在后端）
+            $to     = cleanAddress($in['to'] ?? null);
+            $amount = trim((string) ($in['amount'] ?? ''));
+            if (!preg_match('/^\d+(\.\d{1,6})?$/', $amount) || bccomp($amount, '0', 6) <= 0) {
+                fail("金额格式不对（大于 0，最多 6 位小数）: {$amount}");
+            }
+            if ($to === $w['address']) {
+                fail('Tron 不允许转给自己（节点会拒绝），换一个收款地址');
+            }
+            $sun = Num::toUnits($amount, 6);
+            $g   = grid($net);
+
+            // 收款方没激活的话，这笔会顺便在链上建账户，多扣创建账户费
+            $toActivated = !empty($g->getAccount($to));
+
+            // 1. 节点生成未签名交易
+            $tx = $g->createTransaction($w['address'], $to, $sun);
+            // 2. 本地核对：txID = sha256(raw_data_hex)，并且解出来的内容就是我要的
+            $decoded = Transaction::verify($tx, [
+                'type'   => Transaction::TRANSFER,
+                'owner'  => $w['address'],
+                'to'     => $to,
+                'amount' => $sun,
+            ]);
+            // 3. 本地签名（只签 txID）
+            $sig = Transaction::sign($tx['txID'], $w['privateKey']);
+            $tx['signature'] = [$sig];
+            // 4. 广播
+            $g->broadcast($tx);
+
+            ok([
+                'network'     => $net['label'],
+                'txid'        => $tx['txID'],
+                'url'         => $net['explorer'] . '/#/transaction/' . $tx['txID'],
+                'label'       => "{$amount} {$net['native_symbol']}",
+                'from'        => $w['address'],
+                'to'          => $to,
+                'toActivated' => $toActivated,
+                'rawDataHex'  => $tx['raw_data_hex'],
+                'rawBytes'    => strlen($tx['raw_data_hex']) / 2,
+                'decoded'     => $decoded,
+                'signature'   => $sig,
+            ]);
+        }
+
+        // ---- 交易结果：上链了没、扣了多少资源 / TRX ----
+        case 'tx_info': {
+            $net  = network($config);
+            $txid = strtolower(trim((string) ($_GET['txid'] ?? '')));
+            if (!preg_match('/^[0-9a-f]{64}$/', $txid)) {
+                fail("txid 格式不对: {$txid}");
+            }
+            $g    = grid($net);
+            $info = $g->getTransactionInfo($txid);
+            if (!$info) {
+                ok(['pending' => true]); // 还没进块，过几秒再查
+            }
+            $tx = $g->getTransaction($txid);
+            $r  = $info['receipt'] ?? [];
+            ok([
+                'pending'     => false,
+                'block'       => $info['blockNumber'] ?? null,
+                'time'        => isset($info['blockTimeStamp']) ? date('c', intdiv($info['blockTimeStamp'], 1000)) : null,
+                'result'      => $tx['ret'][0]['contractRet'] ?? ($r['result'] ?? 'SUCCESS'),
+                // 节点会省略为 0 的字段，这里补齐
+                'netUsage'    => $r['net_usage'] ?? 0,              // 用资源抵扣的带宽（免费或质押）
+                'netFeeTrx'   => trx($r['net_fee'] ?? 0),           // 带宽不够时烧的 TRX
+                'energyUsage' => $r['energy_usage_total'] ?? 0,
+                'energyFeeTrx'=> trx($r['energy_fee'] ?? 0),
+                'feeTrx'      => trx($info['fee'] ?? 0),            // 这笔一共烧掉的 TRX（含创建账户费）
+                'receipt'     => $r,
             ]);
         }
 
