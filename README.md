@@ -24,8 +24,9 @@ php-cgi 读的 php.ini 可能和命令行 `php` 不是同一个，缺扩展时�
 | `/create` | 创建钱包：T 地址、hex 地址、对应的 EVM 地址 | 离线 |
 | `/hd` | HD 钱包：`m/44'/195'/0'/0/i` 派生，附以太坊路径对照 | 离线 |
 | `/sign` | 签名登录：TIP-191 签名 + 反推地址验签 | 离线 |
-| `/balance` | 余额 + 资源：TRX、激活状态、质押、带宽、能量、当前单价 | Nile |
-| `/send` | 转 TRX：节点生成 → 本地核对 → 本地签名 → 广播，显示扣了多少带宽 / TRX | Nile |
+| `/balance` | 余额 + 资源：TRX、USDT、激活状态、质押、带宽、能量、当前单价 | Nile |
+| `/send` | 转账：TRX 或 TRC-20，节点生成 → 本地核对 → 本地签名 → 广播，显示扣了多少带宽 / 能量 / TRX | Nile |
+| `/history` | 交易记录：TronGrid 索引的交易和 TRC-20 转账 | Nile |
 
 ## 一笔 TRX 转账的流程
 
@@ -40,6 +41,36 @@ php-cgi 读的 php.ini 可能和命令行 `php` 不是同一个，缺扩展时�
 - 真正被签名、上链的是 `raw_data_hex`，`raw_data` 只是给人看的；只看 JSON 就签，恶意节点可以在 hex 里换掉收款人。
   所以 `src/Transaction.php` 会用 `src/Protobuf.php` 自己解开 hex 核对，对不上就拒绝签名。
 - Tron 交易没有 nonce 和 chainId，靠 `ref_block`（引用最近的块）+ `expiration`（过期时间）防重放。
+
+## TRC-20
+
+TRC-20 就是 ERC-20 搬到 Tron：函数签名、选择器、ABI 编码完全一样，`transfer(address,uint256)` 的选择器同样是 `a9059cbb`。
+唯一区别是 ABI 里的 address 参数要用 20 字节：T 地址解成 `41…` 后去掉 `41`，再左补 0 到 32 字节。
+
+| 动作 | 接口 | 以太坊对应 |
+|---|---|---|
+| 读余额 / symbol / decimals | `/wallet/triggerconstantcontract`（只读，不花钱） | `eth_call` |
+| 估算能量 | 同上，返回 `energy_used` | `eth_estimateGas` |
+| 转账 | `/wallet/triggersmartcontract` 生成交易 → 核对 → 签名 → 广播 | 本地拼交易 → `eth_sendRawTransaction` |
+
+- 转 TRC-20 要消耗**能量**，没有免费额度；没质押就按单价烧 TRX。
+- 例外：合约可以设置由部署者承担能量（`/wallet/getcontract` 的 `consume_user_resource_percent` = 调用者承担的百分比，为 0 时节点省略；
+  `origin_energy_limit` = 部署者每笔最多承担多少）。Nile 的测试 USDT 就是 0%，能量全由部署者付，回执里体现为 `origin_energy_usage`。
+- 免费带宽不够一整笔时**不会部分抵扣**，整笔按带宽单价烧 TRX。
+- `fee_limit`：最多愿意烧多少 TRX 买能量，超了交易失败（`OUT_OF_ENERGY`），已烧的不退。所以发之前先模拟执行估算，余额不够也先拦下。
+- 核对时除了 txID，还要解开 calldata 比对收款人和金额。
+- 代币余额记在合约里，未激活的地址也能收、能持有 TRC-20，但没 TRX 付手续费就转不出去。
+
+示例代币：Nile 测试 USDT `TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf`（链上核对过 symbol=USDT、decimals=6），在 `config.php` 的 `demo_trc20`。
+
+## 交易记录
+
+节点（和以太坊节点一样）没有「按地址列交易」的接口。TronGrid 自己建了索引：
+
+- `/v1/accounts/{地址}/transactions`：所有交易（TRX、TRC-10、调合约、质押…）
+- `/v1/accounts/{地址}/transactions/trc20`：TRC-20 转账，已从 Transfer 事件解好 from / to / value
+
+这和以太坊上要靠 Etherscan 这类索引服务是同一个道理。
 
 ## 带宽和能量
 
@@ -103,6 +134,7 @@ src/
   TronGrid.php     TronGrid HTTP API 客户端（/wallet/*）
   Protobuf.php     最小 protobuf 读取器（解交易用）
   Transaction.php  交易核对、签名
+  Trc20.php        TRC-20：余额、ABI 编码、calldata 解码、能量估算
 web/
   api.php          JSON 接口（server.py 经 php-cgi 转过来）
   layout.html      页面外壳

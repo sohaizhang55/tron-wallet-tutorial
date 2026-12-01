@@ -1,75 +1,117 @@
 <div class="card">
-  <h2>转 TRX <span class="tag net">连 <span data-net="label"></span></span></h2>
-  <p class="desc">从当前钱包转 TRX。节点生成交易 → 后端本地核对 → 本地签名 → 广播，私钥不离开后端。</p>
+  <h2>转账 <span class="tag net">连 <span data-net="label"></span></span></h2>
+  <p class="desc">从当前钱包转 <span data-net="native"></span> 或 <span data-net="token"></span>（TRC-20）。节点生成交易 → 后端本地核对 → 本地签名 → 广播，私钥不离开后端。</p>
   <div class="row">
     <input id="toAddr" placeholder="收款地址 T…">
     <select id="toPick" onchange="if(this.value) $('toAddr').value=this.value" style="min-width:200px"></select>
   </div>
   <div class="row">
-    <input id="amount" placeholder="金额（TRX，最多 6 位小数）" value="1" style="max-width:240px;flex:0 1 240px">
-    <button id="sendBtn" onclick="sendTrx()">签名并广播</button>
+    <input id="amount" placeholder="金额" value="1" style="max-width:200px;flex:0 1 200px">
+    <label class="hint" style="margin:0"><input type="checkbox" id="asToken" style="min-width:0"> 转 <span data-net="token"></span>（不勾 = 转 <span data-net="native"></span>）</label>
+    <button id="sendBtn" onclick="sendTx()">签名并广播</button>
   </div>
-  <div class="hint">收款地址如果还没激活，这笔会顺便在链上建账户，额外烧约 1 TRX。</div>
+  <div class="hint">转 TRX 给未激活地址：会顺便建账户，额外烧约 1 TRX。转 TRC-20 要消耗能量，没质押就烧 TRX（上限 = config.php 的 fee_limit）。</div>
   <div class="out" id="outSend"></div>
 </div>
 
 <div class="card">
-  <h2>和以太坊转账的区别</h2>
-  <div class="out show"><span class="k">以太坊</span>  本地拼交易（nonce、gas、chainId…）→ RLP 编码 → keccak256 → 签名 → eth_sendRawTransaction
-<span class="k">Tron  </span>  节点生成交易 → <span class="warn">本地核对</span> → 签 txID（= sha256(raw_data_hex)）→ /wallet/broadcasttransaction
+  <h2>两种转账的区别</h2>
+  <div class="out show"><span class="k">转 TRX  </span>  TransferContract       {owner, to, amount}           只用带宽（每天有免费额度）
+<span class="k">转 TRC-20</span>  TriggerSmartContract   {owner, contract, data, fee_limit}   带宽 + <span class="warn">能量</span>（没有免费额度）
+           data = a9059cbb + 收款地址(32 字节) + 金额(32 字节)   ← 和以太坊 ERC-20 的 transfer 一模一样
 
-Tron 交易没有 nonce 和 chainId，靠 ref_block（最近某个块的哈希片段）+ expiration（过期时间）防重放：
-交易只在引用的那个块所在的链上、且在过期前有效。
+<span class="warn">fee_limit</span>：最多愿意烧多少 TRX 买能量。超了交易失败（OUT_OF_ENERGY），而且已经烧掉的不退。
+所以发之前先「模拟执行」估算能量（triggerconstantcontract，不上链不花钱）。
 
-<span class="warn">为什么要本地核对？</span>节点返回的 raw_data（JSON）只是给人看的，真正被签名、上链的是 raw_data_hex。
-如果只看 JSON 就签，恶意节点可以在 hex 里换掉收款人。所以后端会自己解开 hex 比对收款人和金额。</div>
+<span class="k">和以太坊比：</span>以太坊转 ERC-20 也是调合约，gas 一样要付；Tron 只是把「gas」拆成了带宽和能量两种资源。</div>
 </div>
 
 <script>
-async function sendTrx(){
+async function sendTx(){
   const from = cur(); if(!from) return show('outSend','请先选一个钱包','err');
   const to = $('toAddr').value.trim(), amount = $('amount').value.trim();
+  const token = $('asToken').checked ? net.token : '';
   if(!to || !amount) return show('outSend','收款地址和金额都要填','err');
   const btn = $('sendBtn'); btn.disabled = true;
-  show('outSend','生成交易、核对、签名、广播中…');
+  show('outSend', token ? '读代币信息、模拟执行估算能量、生成交易、核对、签名、广播中…' : '生成交易、核对、签名、广播中…');
   try{
-    const j = await post('send', {address:from, to, amount});
-    const d = j.decoded;
-    const head = `<span class="ok">✅ 已广播</span>  ${esc(j.label)}
-<span class="k">从</span> ${esc(j.from)}
-<span class="k">到</span> ${esc(j.to)}${j.toActivated ? '' : '   <span class="warn">（未激活 → 这笔会建账户）</span>'}
-
-<span class="k">1. 节点生成</span>  raw_data_hex（${j.rawBytes} 字节 protobuf）
-   ${esc(j.rawDataHex)}
-<span class="k">2. 本地核对</span>  sha256(raw_data_hex) = txID ✓
-   解出来：类型 TransferContract，${esc(d.owner)} → ${esc(d.to)}，${esc(d.amount)} sun ✓
-   ref_block ${esc(d.refBlockBytes)} / ${esc(d.refBlockHash)}，过期时间 ${new Date(Number(d.expiration)).toLocaleString()}
-<span class="k">3. 本地签名</span>  ${esc(j.signature)}
-<span class="k">4. 广播</span>      txID ${esc(j.txid)}${copyBtn(j.txid)}
-             <a href="${esc(j.url)}" target="_blank" rel="noopener">在浏览器查看</a>
-`;
+    const j = await post('send', {address:from, to, amount, token});
+    const head = j.kind === 'trc20' ? headTrc20(j) : headTrx(j);
     show('outSend', head + '\n等待上链（约 3 秒一个块）…', 'ok');
-    pollTx(j.txid, head);
+    pollTx(j.txid, head, j.kind);
   }catch(e){ show('outSend','❌ '+esc(e.message),'err'); }
   finally{ btn.disabled = false; }
 }
 
+function common(j){
+  return `<span class="ok">✅ 已广播</span>  ${esc(j.label)}
+<span class="k">从</span> ${esc(j.from)}
+<span class="k">到</span> ${esc(j.to)}`;
+}
+function tail(j){
+  return `<span class="k">3. 本地签名</span>  ${esc(j.signature)}
+<span class="k">4. 广播</span>      txID ${esc(j.txid)}${copyBtn(j.txid)}
+             <a href="${esc(j.url)}" target="_blank" rel="noopener">在浏览器查看</a>
+`;
+}
+
+function headTrx(j){
+  const d = j.decoded;
+  return common(j) + `${j.toActivated ? '' : '   <span class="warn">（未激活 → 这笔会建账户）</span>'}
+
+<span class="k">1. 节点生成</span>  /wallet/createtransaction → raw_data_hex（${j.rawBytes} 字节 protobuf）
+   ${esc(j.rawDataHex)}
+<span class="k">2. 本地核对</span>  sha256(raw_data_hex) = txID ✓
+   解出来：TransferContract，${esc(d.owner)} → ${esc(d.to)}，${esc(d.amount)} sun ✓
+` + tail(j);
+}
+
+function headTrc20(j){
+  const d = j.decoded, e = j.estimate, data = d.data;
+  return common(j) + `${j.toActivated ? '' : '   <span class="k">（收款地址未激活；转 TRC-20 不会激活它）</span>'}
+
+<span class="k">0. 模拟执行</span>  /wallet/triggerconstantcontract → 预计 ${e.energy} 能量
+   合约设置：调用者承担 ${e.userPct}%${e.originEnergy ? ` → 部署者替你付 ${e.originEnergy}，你付 ${e.userEnergy}` : ''}
+   你的质押能量 ${e.haveEnergy}，单价 ${e.energySun} sun → 预计烧 <span class="warn">${esc(e.burnTrx)} TRX</span>（上限 fee_limit ${esc(e.feeLimitTrx)} TRX）
+<span class="k">1. 节点生成</span>  /wallet/triggersmartcontract → raw_data_hex（${j.rawBytes} 字节 protobuf）
+   ${esc(j.rawDataHex)}
+<span class="k">2. 本地核对</span>  sha256(raw_data_hex) = txID ✓
+   解出来：TriggerSmartContract，合约 ${esc(d.contract)}，call_value ${esc(d.callValue)}，fee_limit ${esc(d.feeLimit)} sun ✓
+   calldata：
+     ${esc(data.slice(0,8))}   <span class="k">transfer(address,uint256) 的选择器</span>
+     ${esc(data.slice(8,72))}   <span class="k">收款人（20 字节地址左补 0）→ ${esc(j.call.to)} ✓</span>
+     ${esc(data.slice(72))}   <span class="k">金额 ${esc(j.call.amount)}（÷10^${j.token.decimals}）✓</span>
+` + tail(j);
+}
+
 // 每 3 秒查一次回执，最多 10 次
-async function pollTx(txid, head, n=0){
+async function pollTx(txid, head, kind, n=0){
   try{
     const r = await api('tx_info', 'txid='+txid);
     if(r.pending){
       if(n >= 10) return show('outSend', head + '\n<span class="warn">30 秒还没查到回执，去浏览器看看。</span>', 'warn');
-      return setTimeout(()=>pollTx(txid, head, n+1), 3000);
+      return setTimeout(()=>pollTx(txid, head, kind, n+1), 3000);
     }
     const ok = r.result === 'SUCCESS';
+    let energyNote = '   <span class="k">← 转 TRX 不调合约，不用能量</span>';
+    if(kind === 'trc20'){
+      const parts = [];
+      if(r.energyOrigin) parts.push(`合约部署者承担 ${r.energyOrigin}`);
+      if(r.energyStaked) parts.push(`你的质押能量抵扣 ${r.energyStaked}`);
+      if(Number(r.energyFeeTrx) > 0) parts.push(`其余烧 TRX`);
+      energyNote = `   <span class="k">← ${parts.join('，') || '—'}</span>`;
+    }
+    // 带宽没用资源抵扣、却烧了 TRX：剩下的免费带宽不够这一笔（不会部分抵扣，整笔按单价烧）
+    const netNote = r.netUsage
+      ? '   <span class="k">← 用的是免费/质押带宽，不花钱</span>'
+      : (Number(r.netFeeTrx) > 0 ? '   <span class="warn">← 剩余免费带宽不够这一笔，不会部分抵扣，整笔按单价烧</span>' : '');
     show('outSend', head + `
 <span class="${ok?'ok':'err'}">${ok?'✅ 已上链':'❌ 执行失败'}</span>  区块 #${r.block}（${esc(r.time)}）  结果 ${esc(r.result)}
-<span class="k">带宽</span>  资源抵扣 ${r.netUsage} 点，烧 ${esc(r.netFeeTrx)} TRX${r.netUsage ? '   <span class="k">← 用的是免费/质押带宽，不花钱</span>' : ''}
-<span class="k">能量</span>  ${r.energyUsage} 点，烧 ${esc(r.energyFeeTrx)} TRX   <span class="k">← 转 TRX 不调合约，不用能量</span>
-<span class="k">总共烧掉</span> ${esc(r.feeTrx)} TRX${Number(r.feeTrx) >= 1 ? '   <span class="warn">← 含创建账户费</span>' : ''}
-
-去 <a href="/balance">余额 + 资源</a> 看看免费带宽少了多少。`, ok?'ok':'err');
+<span class="k">带宽</span>  资源抵扣 ${r.netUsage} 点，烧 ${esc(r.netFeeTrx)} TRX${netNote}
+<span class="k">能量</span>  ${r.energyUsage} 点，烧 ${esc(r.energyFeeTrx)} TRX${energyNote}
+<span class="k">总共烧掉</span> ${esc(r.feeTrx)} TRX${kind !== 'trc20' && Number(r.feeTrx) >= 1 ? '   <span class="warn">← 含创建账户费</span>' : ''}
+${ok ? '' : '\n<span class="err">执行失败时已经消耗的能量费不退。</span>'}
+去 <a href="/balance">余额 + 资源</a> 或 <a href="/history">交易记录</a> 看看。`, ok?'ok':'err');
   }catch(e){ show('outSend', head + '\n❌ 查回执失败：'+esc(e.message), 'err'); }
 }
 </script>

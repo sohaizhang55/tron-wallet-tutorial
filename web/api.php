@@ -23,6 +23,7 @@ use App\Hd;
 use App\Num;
 use App\TronGrid;
 use App\Transaction;
+use App\Trc20;
 
 $config = require __DIR__ . '/../config.php';
 
@@ -150,6 +151,8 @@ try {
                     'native'   => $n['native_symbol'],
                     'explorer' => $n['explorer'],
                     'faucet'   => $n['faucet'],
+                    'token'       => $n['demo_trc20'],
+                    'tokenSymbol' => $n['demo_symbol'],
                 ];
             }
             ok(['default' => $config['default_network'], 'networks' => $nets]);
@@ -245,6 +248,18 @@ try {
                 $unfreezing = bcadd($unfreezing, (string) ($u['unfreeze_amount'] ?? 0));
             }
 
+            // 示例 TRC-20 余额：只读调用 balanceOf，不需要账户激活
+            try {
+                $trc   = new Trc20($g, $net['demo_trc20']);
+                $token = [
+                    'symbol'   => $trc->symbol(),
+                    'balance'  => Num::fromUnits($trc->balanceOf($addr), $trc->decimals()),
+                    'contract' => $trc->address(),
+                ];
+            } catch (\Throwable $e) {
+                $token = ['error' => $e->getMessage(), 'contract' => $net['demo_trc20']];
+            }
+
             $netFee    = (int) ($params['getTransactionFee'] ?? 0); // 每点带宽 sun
             $energyFee = (int) ($params['getEnergyFee'] ?? 0);      // 每点能量 sun
 
@@ -256,6 +271,7 @@ try {
                 'activated' => !empty($account),
                 'created'   => isset($account['create_time']) ? date('c', intdiv($account['create_time'], 1000)) : null,
                 'trx'       => ['sun' => (string) ($account['balance'] ?? 0), 'trx' => trx($account['balance'] ?? 0)],
+                'token'     => $token,
                 'staked'    => [
                     'bandwidth'  => trx($staked['BANDWIDTH']),
                     'energy'     => trx($staked['ENERGY']),
@@ -284,34 +300,104 @@ try {
             ]);
         }
 
-        // ---- 转 TRX：节点生成 → 本地核对 → 本地签名 → 广播 ----
+        // ---- 转账：节点生成 → 本地核对 → 本地签名 → 广播 ----
+        //   token 为空 = 转 TRX（TransferContract）
+        //   token 有值 = 转 TRC-20（TriggerSmartContract 调 transfer(address,uint256)）
         case 'send': {
             $net    = network($config);
             $in     = body();
             $w      = loadWallet($config, $in['address'] ?? null); // 发送方（私钥只在后端）
             $to     = cleanAddress($in['to'] ?? null);
             $amount = trim((string) ($in['amount'] ?? ''));
-            if (!preg_match('/^\d+(\.\d{1,6})?$/', $amount) || bccomp($amount, '0', 6) <= 0) {
-                fail("金额格式不对（大于 0，最多 6 位小数）: {$amount}");
-            }
+            $token  = trim((string) ($in['token'] ?? ''));
             if ($to === $w['address']) {
-                fail('Tron 不允许转给自己（节点会拒绝），换一个收款地址');
+                fail('不能转给自己（TRX 转账节点会直接拒绝），换一个收款地址');
             }
-            $sun = Num::toUnits($amount, 6);
-            $g   = grid($net);
+            $g = grid($net);
 
-            // 收款方没激活的话，这笔会顺便在链上建账户，多扣创建账户费
+            // 收款方没激活：转 TRX 会顺便建账户、多扣创建账户费；转 TRC-20 不会激活它
             $toActivated = !empty($g->getAccount($to));
 
-            // 1. 节点生成未签名交易
-            $tx = $g->createTransaction($w['address'], $to, $sun);
-            // 2. 本地核对：txID = sha256(raw_data_hex)，并且解出来的内容就是我要的
-            $decoded = Transaction::verify($tx, [
-                'type'   => Transaction::TRANSFER,
-                'owner'  => $w['address'],
-                'to'     => $to,
-                'amount' => $sun,
-            ]);
+            if ($token === '') {
+                if (!preg_match('/^\d+(\.\d{1,6})?$/', $amount) || bccomp($amount, '0', 6) <= 0) {
+                    fail("金额格式不对（大于 0，最多 6 位小数）: {$amount}");
+                }
+                $sun = Num::toUnits($amount, 6);
+
+                // 1. 节点生成未签名交易
+                $tx = $g->createTransaction($w['address'], $to, $sun);
+                // 2. 本地核对：txID = sha256(raw_data_hex)，并且解出来的内容就是我要的
+                $decoded = Transaction::verify($tx, [
+                    'type'   => Transaction::TRANSFER,
+                    'owner'  => $w['address'],
+                    'to'     => $to,
+                    'amount' => $sun,
+                ]);
+                $label = "{$amount} {$net['native_symbol']}";
+                $extra = [];
+            } else {
+                $token = cleanAddress($token);
+                $trc   = new Trc20($g, $token);
+                $dec   = $trc->decimals();
+                $sym   = $trc->symbol();
+                if (!preg_match('/^\d+(\.\d{1,' . max(1, $dec) . '})?$/', $amount) || bccomp($amount, '0', $dec) <= 0) {
+                    fail("金额格式不对（大于 0，最多 {$dec} 位小数）: {$amount}");
+                }
+                $raw = Num::toUnits($amount, $dec);
+
+                // 余额不够就别发：合约交易执行失败，烧掉的能量费也不退
+                $have = $trc->balanceOf($w['address']);
+                if (bccomp($have, $raw) < 0) {
+                    fail("{$sym} 余额不够：有 " . Num::fromUnits($have, $dec) . "，要转 {$amount}");
+                }
+
+                // 先模拟执行，估算能量和要烧的 TRX
+                $energy    = $trc->estimateTransferEnergy($w['address'], $to, $raw);
+                // 合约可以设置由部署者承担一部分能量：调用者只付 consume_user_resource_percent%
+                // （部署者那份每笔最多 origin_energy_limit，而且部署者自己得有能量，不够的话还是落到调用者头上）
+                $info       = $g->getContract($token);
+                $userPct    = (int) ($info['consume_user_resource_percent'] ?? 0); // 为 0 时节点省略
+                $originMax  = (int) ($info['origin_energy_limit'] ?? 0);
+                $originPart = min($originMax, $energy - intdiv($energy * $userPct + 99, 100));
+                $userEnergy = $energy - max(0, $originPart);
+                // 调用者那份：先扣自己的质押能量，剩下的烧 TRX
+                $res        = $g->getAccountResource($w['address']);
+                $haveEnergy = max(0, ($res['EnergyLimit'] ?? 0) - ($res['EnergyUsed'] ?? 0));
+                $energyFee  = (int) ($g->getChainParameters()['getEnergyFee'] ?? 0);
+                $feeLimit   = (int) $net['fee_limit'];
+
+                // 1. 节点生成未签名的合约调用交易
+                $params = Trc20::transferParams($to, $raw);
+                $tx = $g->triggerSmartContract($w['address'], $token, 'transfer(address,uint256)', $params, $feeLimit);
+                // 2. 本地核对：调的是这个合约、不带 TRX、fee_limit 是我设的；再解 calldata 核对收款人和金额
+                $decoded = Transaction::verify($tx, [
+                    'type'      => Transaction::TRIGGER_SMART,
+                    'owner'     => $w['address'],
+                    'contract'  => $token,
+                    'callValue' => '0',
+                    'feeLimit'  => $feeLimit,
+                ]);
+                $call = Trc20::decodeTransfer($decoded['data']);
+                if ($call['to'] !== $to || $call['amount'] !== $raw) {
+                    fail("calldata 和预期不符（节点给的：转 {$call['amount']} 给 {$call['to']}），拒绝签名");
+                }
+                $label = "{$amount} {$sym}";
+                $extra = [
+                    'token'    => ['address' => $token, 'symbol' => $sym, 'decimals' => $dec, 'raw' => $raw],
+                    'call'     => $call,
+                    'estimate' => [
+                        'energy'      => $energy,
+                        'userPct'     => $userPct,
+                        'originEnergy'=> max(0, $originPart),
+                        'userEnergy'  => $userEnergy,
+                        'haveEnergy'  => $haveEnergy,
+                        'energySun'   => $energyFee,
+                        'burnTrx'     => trx(max(0, $userEnergy - $haveEnergy) * $energyFee),
+                        'feeLimitTrx' => trx($feeLimit),
+                    ],
+                ];
+            }
+
             // 3. 本地签名（只签 txID）
             $sig = Transaction::sign($tx['txID'], $w['privateKey']);
             $tx['signature'] = [$sig];
@@ -320,9 +406,10 @@ try {
 
             ok([
                 'network'     => $net['label'],
+                'kind'        => $token === '' ? 'trx' : 'trc20',
                 'txid'        => $tx['txID'],
                 'url'         => $net['explorer'] . '/#/transaction/' . $tx['txID'],
-                'label'       => "{$amount} {$net['native_symbol']}",
+                'label'       => $label,
                 'from'        => $w['address'],
                 'to'          => $to,
                 'toActivated' => $toActivated,
@@ -330,7 +417,7 @@ try {
                 'rawBytes'    => strlen($tx['raw_data_hex']) / 2,
                 'decoded'     => $decoded,
                 'signature'   => $sig,
-            ]);
+            ] + $extra);
         }
 
         // ---- 交易结果：上链了没、扣了多少资源 / TRX ----
@@ -355,11 +442,81 @@ try {
                 // 节点会省略为 0 的字段，这里补齐
                 'netUsage'    => $r['net_usage'] ?? 0,              // 用资源抵扣的带宽（免费或质押）
                 'netFeeTrx'   => trx($r['net_fee'] ?? 0),           // 带宽不够时烧的 TRX
-                'energyUsage' => $r['energy_usage_total'] ?? 0,
-                'energyFeeTrx'=> trx($r['energy_fee'] ?? 0),
+                'energyUsage' => $r['energy_usage_total'] ?? 0,     // 一共消耗的能量
+                'energyStaked'=> $r['energy_usage'] ?? 0,           // 其中用调用者质押能量抵扣的
+                'energyOrigin'=> $r['origin_energy_usage'] ?? 0,    // 其中由合约部署者承担的
+                'energyFeeTrx'=> trx($r['energy_fee'] ?? 0),        // 其余部分烧的 TRX
                 'feeTrx'      => trx($info['fee'] ?? 0),            // 这笔一共烧掉的 TRX（含创建账户费）
                 'receipt'     => $r,
             ]);
+        }
+
+        // ---- 交易记录：TronGrid 自己建的索引（/v1/...），不是节点标准接口 ----
+        case 'history': {
+            $net   = network($config);
+            $addr  = cleanAddress($_GET['address'] ?? null);
+            $g     = grid($net);
+            $tAddr = fn($hex) => is_string($hex) && preg_match('/^41[0-9a-f]{40}$/i', $hex) ? Address::hexToBase58($hex) : $hex;
+            $time  = fn($ms) => $ms ? date('Y-m-d H:i:s', intdiv((int) $ms, 1000)) : null;
+            // TRC-10 的 asset_name：有时是 hex 编码的 ID（"31303030353335"），有时直接就是 "1000535"
+            $assetId = function ($s) {
+                $s = (string) $s;
+                if (strlen($s) % 2 === 0 && ctype_xdigit($s)) {
+                    $bin = hex2bin($s);
+                    if ($bin !== false && ctype_print($bin)) {
+                        return $bin;
+                    }
+                }
+                return $s;
+            };
+
+            // 1) 所有交易：TRX 转账、调合约、质押……（原始交易 + 回执里的资源消耗）
+            $txs = [];
+            foreach ($g->accountTransactions($addr, 20) as $t) {
+                $c = $t['raw_data']['contract'][0] ?? [];
+                $v = $c['parameter']['value'] ?? [];
+                $from = $tAddr($v['owner_address'] ?? '');
+                $to   = $tAddr($v['to_address'] ?? ($v['contract_address'] ?? ''));
+                $txs[] = [
+                    'txid'      => $t['txID'] ?? '',
+                    'url'       => $net['explorer'] . '/#/transaction/' . ($t['txID'] ?? ''),
+                    'time'      => $time($t['block_timestamp'] ?? 0),
+                    'type'      => $c['type'] ?? '?',
+                    'result'    => $t['ret'][0]['contractRet'] ?? '',
+                    'from'      => $from,
+                    'to'        => $to,
+                    'direction' => $from === $addr ? 'out' : 'in',
+                    'trx'       => isset($v['amount']) && ($c['type'] ?? '') === 'TransferContract' ? trx($v['amount']) : null,
+                    // TRC-10：Tron 的「原生代币」，不用合约，链本身记账；asset_name 是 hex 编码的代币 ID
+                    'trc10'     => ($c['type'] ?? '') === 'TransferAssetContract' ? [
+                        'id'     => $assetId($v['asset_name'] ?? ''),
+                        'amount' => (string) ($v['amount'] ?? '0'),
+                    ] : null,
+                    'net'       => $t['net_usage'] ?? 0,
+                    'energy'    => $t['energy_usage_total'] ?? 0,
+                    // ret[0].fee = 这笔一共烧掉的（含创建账户费）；没有就退回 带宽费 + 能量费
+                    'burnTrx'   => trx($t['ret'][0]['fee'] ?? (($t['net_fee'] ?? 0) + ($t['energy_fee'] ?? 0))),
+                ];
+            }
+
+            // 2) TRC-20 转账：TronGrid 已经帮你从 Transfer 事件解好了 from / to / value
+            $trc20 = [];
+            foreach ($g->accountTrc20Transfers($addr, 20) as $t) {
+                $info = $t['token_info'] ?? [];
+                $trc20[] = [
+                    'txid'      => $t['transaction_id'] ?? '',
+                    'url'       => $net['explorer'] . '/#/transaction/' . ($t['transaction_id'] ?? ''),
+                    'time'      => $time($t['block_timestamp'] ?? 0),
+                    'from'      => $t['from'] ?? '',
+                    'to'        => $t['to'] ?? '',
+                    'direction' => ($t['from'] ?? '') === $addr ? 'out' : 'in',
+                    'value'     => Num::fromUnits((string) ($t['value'] ?? '0'), (int) ($info['decimals'] ?? 0)),
+                    'symbol'    => $info['symbol'] ?? '?',
+                    'token'     => $info['address'] ?? '',
+                ];
+            }
+
+            ok(['network' => $net['label'], 'address' => $addr, 'transactions' => $txs, 'trc20' => $trc20]);
         }
 
         // ---- 签名登录（签名 + 反推 + 验签，一次演示完） ----

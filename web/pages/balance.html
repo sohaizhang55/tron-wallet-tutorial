@@ -1,6 +1,7 @@
 <div class="card">
   <h2>余额 + 资源 <span class="tag net">连 <span data-net="label"></span></span></h2>
-  <p class="desc">查当前钱包的 TRX 余额、质押、带宽和能量。用的是 TronGrid 的 /wallet/getaccount 和 /wallet/getaccountresource。</p>
+  <p class="desc">查当前钱包的 TRX 余额、<span data-net="token"></span> 余额、质押、带宽和能量。
+    TRX 和资源用 /wallet/getaccount、/wallet/getaccountresource；代币余额用 /wallet/triggerconstantcontract 只读调用 balanceOf（相当于 eth_call）。</p>
   <button onclick="readBalance()">查询</button>
   <div class="out" id="outBal"></div>
 </div>
@@ -16,6 +17,12 @@
 </div>
 
 <script>
+function tokenLine(t){
+  if(!t) return '';
+  if(t.error) return `<span class="err">代币余额读取失败</span> ${esc(t.error)}`;
+  return `<span class="ok">${esc(t.symbol)} 余额</span> ${esc(t.balance)} ${esc(t.symbol)}   <span class="k">（TRC-20 合约 ${esc(t.contract)}）</span>`;
+}
+
 function bar(used, limit){
   if(!limit) return '';
   const pct = Math.min(100, Math.round(used / limit * 100));
@@ -37,6 +44,9 @@ async function readBalance(){
 Tron 的地址要第一次收到 TRX 才会在链上建账户。在这之前查不到余额，也没有每天的免费带宽。
 激活时发送方会额外烧约 ${esc(j.prices.createAccountTrx)} TRX 的创建账户费（以太坊没有这一项）。
 
+${tokenLine(j.token)}
+<span class="k">代币余额记在合约里，不在账户上，所以未激活的地址也能收、能持有 TRC-20；但要转出去就得先有 TRX 付手续费。</span>
+
 下一步：去 <a href="${esc(net.faucet)}" target="_blank" rel="noopener">${esc(net.label)} 水龙头</a> 领测试 TRX，再回来查询。`, 'warn');
     }
 
@@ -44,6 +54,7 @@ Tron 的地址要第一次收到 TRX 才会在链上建账户。在这之前查�
     show('outBal', head + `<span class="k">激活于</span> ${esc(j.created || '—')}
 
 <span class="ok">TRX 余额</span>  ${esc(j.trx.trx)} TRX   <span class="k">（${esc(j.trx.sun)} sun，1 TRX = 1,000,000 sun）</span>
+${tokenLine(j.token)}
 
 <span class="k">质押</span>
   换带宽  ${esc(j.staked.bandwidth)} TRX

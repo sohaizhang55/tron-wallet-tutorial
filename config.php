@@ -15,6 +15,11 @@ return [
             'native_symbol' => 'TRX',
             'explorer'      => 'https://nile.tronscan.org',
             'faucet'        => 'https://nileex.io/join/getJoinPage',
+            // 示例 TRC-20：Nile 测试 USDT（上面的水龙头能领）。已链上核对 symbol=USDT、decimals=6
+            'demo_trc20'    => 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf',
+            'demo_symbol'   => 'USDT',
+            // 调合约时最多愿意烧多少 sun 买能量（30 TRX）。超了交易失败，已烧的不退
+            'fee_limit'     => 30_000_000,
         ],
     ],
 

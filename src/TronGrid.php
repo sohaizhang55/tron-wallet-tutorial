@@ -138,4 +138,110 @@ class TronGrid
     {
         return $this->call('/wallet/gettransactionbyid', ['value' => $txId, 'visible' => true]);
     }
+
+    // ---- 合约 ----
+
+    /**
+     * 合约信息。和能量有关的两个字段：
+     *   consume_user_resource_percent  调用者承担能量的百分比，其余由部署者（origin）承担；为 0 时节点省略
+     *   origin_energy_limit            每笔交易部署者最多替你承担多少能量
+     */
+    public function getContract(string $contract): array
+    {
+        return $this->call('/wallet/getcontract', ['value' => $contract, 'visible' => true]);
+    }
+
+    /**
+     * 只读调用合约（相当于以太坊的 eth_call）：不上链、不花钱。
+     * 还会返回 energy_used：如果真发这笔交易，大约要消耗多少能量（拿来估算手续费）。
+     *
+     * @param string $selector  函数签名，如 "balanceOf(address)"，节点帮你算 4 字节选择器
+     * @param string $parameter 参数的 ABI 编码（hex，不带 0x、不带选择器）
+     * @return array {result, constant_result:[hex], energy_used, …}
+     */
+    public function triggerConstant(string $owner, string $contract, string $selector, string $parameter = ''): array
+    {
+        $r = $this->call('/wallet/triggerconstantcontract', [
+            'owner_address'     => $owner,
+            'contract_address'  => $contract,
+            'function_selector' => $selector,
+            'parameter'         => $parameter,
+            'visible'           => true,
+        ]);
+        if (empty($r['result']['result'])) {
+            throw new \RuntimeException("合约只读调用失败 {$selector}: " . self::resultMessage($r));
+        }
+        return $r;
+    }
+
+    /**
+     * 让节点生成一笔「调合约」交易（未签名）。TRC-20 转账就是调 transfer(address,uint256)。
+     * @param int $feeLimit 最多愿意烧多少 sun 买能量，超了交易失败（但已烧的不退）
+     */
+    public function triggerSmartContract(string $owner, string $contract, string $selector, string $parameter, int $feeLimit): array
+    {
+        $r = $this->call('/wallet/triggersmartcontract', [
+            'owner_address'     => $owner,
+            'contract_address'  => $contract,
+            'function_selector' => $selector,
+            'parameter'         => $parameter,
+            'fee_limit'         => $feeLimit,
+            'call_value'        => 0,
+            'visible'           => true,
+        ]);
+        if (empty($r['result']['result']) || !isset($r['transaction']['txID'])) {
+            throw new \RuntimeException("节点没生成合约交易: " . self::resultMessage($r));
+        }
+        return $r['transaction'];
+    }
+
+    // ---- 交易记录（TronGrid 自己建的索引，不是节点标准接口） ----
+
+    /** 账户的交易（TRX 转账、调合约……），新的在前 */
+    public function accountTransactions(string $address, int $limit = 20): array
+    {
+        return $this->get("/v1/accounts/{$address}/transactions", ['limit' => $limit, 'order_by' => 'block_timestamp,desc'])['data'] ?? [];
+    }
+
+    /** 账户的 TRC-20 转账记录（已解码 from / to / value / 代币信息），新的在前 */
+    public function accountTrc20Transfers(string $address, int $limit = 20): array
+    {
+        return $this->get("/v1/accounts/{$address}/transactions/trc20", ['limit' => $limit, 'order_by' => 'block_timestamp,desc'])['data'] ?? [];
+    }
+
+    /** GET 请求（/v1/... 是 REST 风格的） */
+    private function get(string $path, array $query = []): array
+    {
+        $ch = curl_init(rtrim($this->baseUrl, '/') . $path . ($query ? '?' . http_build_query($query) : ''));
+        $headers = ['Accept: application/json'];
+        if ($this->apiKey !== '') {
+            $headers[] = 'TRON-PRO-API-KEY: ' . $this->apiKey;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 30,
+        ]);
+        $raw  = curl_exec($ch);
+        $err  = curl_error($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        if ($raw === false) {
+            throw new \RuntimeException("连不上节点 {$this->baseUrl}: {$err}");
+        }
+        $j = json_decode($raw, true);
+        if (!is_array($j) || $code >= 400 || (isset($j['success']) && !$j['success'])) {
+            throw new \RuntimeException("TronGrid HTTP {$code} {$path}: " . substr($raw, 0, 200));
+        }
+        return $j;
+    }
+
+    /** 合约调用失败时的说明：result.message 是 hex 编码的文字 */
+    private static function resultMessage(array $r): string
+    {
+        $msg = $r['result']['message'] ?? ($r['Error'] ?? json_encode($r, JSON_UNESCAPED_UNICODE));
+        if (preg_match('/^[0-9a-f]+$/i', $msg) && strlen($msg) % 2 === 0) {
+            $msg = hex2bin($msg);
+        }
+        return ($r['result']['code'] ?? '') . ' ' . $msg;
+    }
 }

@@ -5,6 +5,7 @@
 //   <span data-net="label">   网络名，如 Nile
 //   <span data-net="chain">   链名，如 Tron Nile 测试网
 //   <span data-net="native">  原生币，如 TRX
+//   <span data-net="token">   示例 TRC-20 符号，如 USDT
 //   <a data-net-href="faucet|explorer">  链接到水龙头 / 区块浏览器
 // 页面想在切换网络时做额外的事，监听 document 上的 'netchange' 事件。
 
@@ -75,7 +76,7 @@ function setNetwork(key){
   net = NETS.find(n=>n.key===key) || NETS[0];
   $('network').value = net.key;
   store(NETWORK_KEY, net.key);
-  const text = {label:net.label, chain:net.chain, native:net.native};
+  const text = {label:net.label, chain:net.chain, native:net.native, token:net.tokenSymbol};
   document.querySelectorAll('[data-net]').forEach(e=>{ e.textContent = text[e.dataset.net] ?? ''; });
   document.querySelectorAll('[data-net-href]').forEach(e=>{ e.href = net[e.dataset.netHref] || '#'; });
   document.querySelectorAll('.out.show').forEach(e=>{ e.className='out'; }); // 旧网络的结果清掉，免得看混

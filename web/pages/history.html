@@ -1,0 +1,60 @@
+<div class="card">
+  <h2>交易记录 <span class="tag net">连 <span data-net="label"></span></span></h2>
+  <p class="desc">当前钱包最近 20 笔交易和 20 笔 TRC-20 转账。数据来自 TronGrid 的 /v1/accounts/{地址}/transactions 和 …/transactions/trc20。</p>
+  <button onclick="readHistory()">查询</button>
+  <div class="hint">这是 TronGrid 自己建的索引，不是节点的标准接口。以太坊节点的 JSON-RPC 同样没有「按地址列交易」，Etherscan 也是自己建索引。</div>
+  <div id="histOut"></div>
+</div>
+
+<script>
+const short = a => a ? a.slice(0,6)+'…'+a.slice(-4) : '';
+function addrCell(a){
+  const me = a === cur();
+  return `<span class="mono" title="${esc(a)}">${me ? '<b>我</b>' : esc(short(a))}</span>`;
+}
+function amountCell(t){
+  if(t.trx !== null) return esc(t.trx)+' TRX';
+  if(t.trc10) return `${esc(t.trc10.amount)} <span class="hint">TRC-10 #${esc(t.trc10.id)}<br>（原始整数）</span>`;
+  if(t.type === 'TriggerSmartContract') return '<span class="hint">调合约，代币金额见下方 TRC-20</span>';
+  return '<span class="hint">—</span>';
+}
+function dirTag(d){ return d === 'out' ? '<span class="err">转出</span>' : '<span class="ok">转入</span>'; }
+
+async function readHistory(){
+  const addr = cur(); if(!addr) return $('histOut').innerHTML = '<div class="out show err">请先选一个钱包</div>';
+  $('histOut').innerHTML = '<div class="out show">查询中…</div>';
+  try{
+    const j = await api('history', 'address='+encodeURIComponent(addr));
+
+    const txRows = j.transactions.map(t=>`<tr>
+      <td class="nowrap">${esc(t.time)}</td>
+      <td>${esc(t.type.replace('Contract',''))}<div class="hint">${t.result==='SUCCESS'?'':'<span class="err">'+esc(t.result)+'</span>'}</div></td>
+      <td>${dirTag(t.direction)}</td>
+      <td>${addrCell(t.from)} → ${addrCell(t.to)}</td>
+      <td class="nowrap">${amountCell(t)}</td>
+      <td class="nowrap hint">带宽 ${t.net}<br>能量 ${t.energy}<br>烧 ${esc(t.burnTrx)} TRX</td>
+      <td><a href="${esc(t.url)}" target="_blank" rel="noopener">查看</a></td></tr>`).join('');
+
+    const tkRows = j.trc20.map(t=>`<tr>
+      <td class="nowrap">${esc(t.time)}</td>
+      <td>${dirTag(t.direction)}</td>
+      <td>${addrCell(t.from)} → ${addrCell(t.to)}</td>
+      <td class="nowrap">${esc(t.value)} ${esc(t.symbol)}</td>
+      <td><a href="${esc(t.url)}" target="_blank" rel="noopener">查看</a></td></tr>`).join('');
+
+    $('histOut').innerHTML = `
+      <h3 class="sec">所有交易（${j.transactions.length}）</h3>
+      <div class="hint">TRX 转账、TRC-10 转账（TransferAsset）、调合约（TriggerSmart）、质押等都在这里。调合约那一行只看得到「调了哪个合约」，转了多少代币要看下面。</div>
+      ${j.transactions.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th>类型</th><th></th><th>从 → 到</th><th>金额</th><th>资源<div class="hint">发送方付</div></th><th></th></tr></thead><tbody>${txRows}</tbody></table></div>` : '<div class="hint">没有记录</div>'}
+
+      <h3 class="sec">TRC-20 转账（${j.trc20.length}）</h3>
+      <div class="hint">TronGrid 从合约的 Transfer 事件解出来的：from、to、金额。别人转给你的代币，你自己没发过交易，也会出现在这里。</div>
+      ${j.trc20.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>时间</th><th></th><th>从 → 到</th><th>金额</th><th></th></tr></thead><tbody>${tkRows}</tbody></table></div>` : '<div class="hint">没有记录</div>'}`;
+  }catch(e){ $('histOut').innerHTML = `<div class="out show err">❌ ${esc(e.message)}</div>`; }
+}
+
+document.addEventListener('DOMContentLoaded', ()=>{
+  $('wallet').addEventListener('change', ()=>{ $('histOut').innerHTML=''; });
+});
+document.addEventListener('netchange', ()=>{ const o=$('histOut'); if(o) o.innerHTML=''; });
+</script>

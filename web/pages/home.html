@@ -5,6 +5,12 @@
 </div>
 
 <div class="card">
+  <h2>代币合约地址</h2>
+  <p class="desc">TRX 是链本身的币，没有合约地址；USDT 这类 TRC-20 是部署在链上的合约。测试网的 USDT 和主网的是不同合约，别混用。</p>
+  <div class="tbl-wrap"><table class="tbl" id="tokens"></table></div>
+</div>
+
+<div class="card">
   <h2>Tron 和以太坊（EVM）的对照</h2>
   <p class="desc">钥匙这一层几乎一样，交易这一层差别很大。</p>
   <div class="tbl-wrap"><table class="tbl">
@@ -17,6 +23,8 @@
       <tr><td>原生币小数位</td><td>18（wei）</td><td>6（sun）</td></tr>
       <tr><td>节点接口</td><td>JSON-RPC（eth_*）</td><td>TronGrid HTTP API（/wallet/*）</td></tr>
       <tr><td>手续费</td><td>gas × gasPrice</td><td>带宽 + 能量</td></tr>
+      <tr><td>代币标准</td><td>ERC-20 / BEP-20</td><td>TRC-20（ABI 一样，transfer 选择器同为 a9059cbb）</td></tr>
+      <tr><td>交易列表</td><td>RPC 没有，靠浏览器 / 索引服务</td><td>节点也没有，TronGrid 的 /v1 索引接口提供</td></tr>
     </tbody>
   </table></div>
 </div>
@@ -30,8 +38,9 @@
 
 <h3 class="sec"><span class="net">●</span> 连 <span data-net="label"></span> · 先领测试币（见上方）</h3>
 <div class="grid">
-  <a class="feature" href="/balance"><h2>余额 + 资源</h2><p>TRX 余额、激活状态、带宽、能量和当前单价。</p></a>
-  <a class="feature" href="/send"><h2>转 TRX</h2><p>节点生成 → 本地核对 → 本地签名 → 广播，看带宽怎么扣。</p></a>
+  <a class="feature" href="/balance"><h2>余额 + 资源</h2><p>TRX、<span data-net="token"></span> 余额，激活状态、带宽、能量和当前单价。</p></a>
+  <a class="feature" href="/send"><h2>转账</h2><p>转 TRX 或 <span data-net="token"></span>：节点生成 → 本地核对 → 本地签名 → 广播，看带宽和能量怎么扣。</p></a>
+  <a class="feature" href="/history"><h2>交易记录</h2><p>TronGrid 索引的交易和 TRC-20 转账流水。</p></a>
 </div>
 
 <script>
@@ -43,5 +52,19 @@ document.addEventListener('netchange', e=>{
       <a href="${esc(n.faucet)}" target="_blank" rel="noopener">${esc(n.faucet)}</a>
       <div class="hint">区块浏览器：<a href="${esc(n.explorer)}" target="_blank" rel="noopener">${esc(n.explorer)}</a></div>
     </div>`).join('');
+
+  const rows = NETS.map(n=>{
+    const hl = n.key===e.detail.key ? ' class="current"' : '';
+    return `
+      <tr${hl}><td rowspan="2"><b>${esc(n.label)}</b></td>
+        <td><b>${esc(n.native)}</b> <span class="hint">原生币</span></td>
+        <td class="hint">（无合约地址）</td><td></td></tr>
+      <tr${hl}>
+        <td><b>${esc(n.tokenSymbol)}</b> <span class="hint">TRC-20</span></td>
+        <td class="mono">${esc(n.token)}</td>
+        <td class="nowrap"><button class="ghost" data-copy="${esc(n.token)}">复制</button>
+          <a href="${esc(n.explorer)}/#/token20/${esc(n.token)}" target="_blank" rel="noopener">浏览器</a></td></tr>`;
+  }).join('');
+  $('tokens').innerHTML = `<thead><tr><th>网络</th><th>币</th><th>合约地址</th><th></th></tr></thead><tbody>${rows}</tbody>`;
 });
 </script>
